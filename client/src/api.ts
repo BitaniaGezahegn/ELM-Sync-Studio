@@ -1,0 +1,144 @@
+import type {
+  AppConfig,
+  HymnItem,
+  MarkerRules,
+  ParsedLyrics,
+  QueueRuntimeStatus,
+  SseEventPayload,
+  SyncedLine,
+} from '../../shared/types.js';
+
+export interface HymnsListResponse {
+  hymns: HymnItem[];
+  runtime: QueueRuntimeStatus;
+}
+
+export async function fetchHymns(): Promise<HymnsListResponse> {
+  const res = await fetch('/api/hymns');
+  if (!res.ok) throw new Error('Failed to load hymns');
+  return res.json();
+}
+
+export async function fetchConfig(): Promise<AppConfig> {
+  const res = await fetch('/api/config');
+  if (!res.ok) throw new Error('Failed to load config');
+  return res.json();
+}
+
+export async function saveAppConfig(config: AppConfig): Promise<AppConfig> {
+  const res = await fetch('/api/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(config),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error ? JSON.stringify(err.error) : 'Failed to save settings');
+  }
+  return res.json();
+}
+
+export async function testParseLyrics(
+  rawLyrics: string,
+  markerRules?: MarkerRules
+): Promise<ParsedLyrics> {
+  const res = await fetch('/api/config/test-parse', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rawLyrics, markerRules }),
+  });
+  if (!res.ok) throw new Error('Failed to parse lyrics');
+  return res.json();
+}
+
+export async function uploadHymn(params: {
+  audioFile: File;
+  title: string;
+  artist: string;
+  rawLyrics: string;
+  includeMusicSymbols: boolean;
+}): Promise<HymnItem> {
+  const form = new FormData();
+  form.append('audio', params.audioFile);
+  form.append('title', params.title);
+  form.append('artist', params.artist);
+  form.append('rawLyrics', params.rawLyrics);
+  form.append('includeMusicSymbols', String(params.includeMusicSymbols));
+
+  const res = await fetch('/api/hymns', {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || 'Upload failed');
+  }
+  return res.json();
+}
+
+export async function patchHymn(
+  id: string,
+  patch: Partial<{
+    title: string;
+    artist: string;
+    includeMusicSymbols: boolean;
+    rawLyrics: string;
+    lines: SyncedLine[];
+    globalOffsetMs: number;
+    status: HymnItem['status'];
+  }>
+): Promise<HymnItem> {
+  const res = await fetch(`/api/hymns/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw new Error('Failed to update hymn');
+  return res.json();
+}
+
+export async function realignHymn(
+  id: string,
+  mode: 'asr' | 'audio_direct'
+): Promise<HymnItem> {
+  const res = await fetch(`/api/hymns/${id}/realign`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode }),
+  });
+  if (!res.ok) throw new Error('Failed to enqueue re-alignment');
+  return res.json();
+}
+
+export async function deleteHymn(id: string): Promise<void> {
+  const res = await fetch(`/api/hymns/${id}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error('Failed to delete hymn');
+}
+
+export async function bulkExportZip(scope: 'ready' | 'all_synced'): Promise<Blob> {
+  const res = await fetch('/api/hymns/export-all', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Bulk export failed');
+  }
+  return res.blob();
+}
+
+export function subscribeQueueEvents(
+  onEvent: (payload: SseEventPayload) => void
+): () => void {
+  const es = new EventSource('/api/events');
+  es.onmessage = (evt) => {
+    try {
+      const payload = JSON.parse(evt.data) as SseEventPayload;
+      onEvent(payload);
+    } catch {
+      // Ignore malformed SSE frames
+    }
+  };
+  return () => es.close();
+}

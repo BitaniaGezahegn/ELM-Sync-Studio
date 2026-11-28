@@ -1,0 +1,348 @@
+import { EventEmitter } from 'node:events';
+import path from 'node:path';
+import { parseRawLyrics } from '../../shared/lyricParser.js';
+import type {
+  AppConfig,
+  HymnItem,
+  QueueRuntimeStatus,
+  SseEventPayload,
+} from '../../shared/types.js';
+import { alignHymnLyrics } from '../gemini/aligner.js';
+import { defaultSleep, type RetryStatusUpdate } from '../gemini/retry.js';
+import { hasCachedAsr, transcribeAudioWithCache } from '../gemini/transcribe.js';
+import { AUDIO_DIR, loadConfig, loadQueue, saveConfig, saveQueue } from '../store.js';
+
+export type AlignmentRequestMode = 'asr' | 'audio_direct';
+
+export class QueueManager extends EventEmitter {
+  private hymns: HymnItem[] = [];
+  private config!: AppConfig;
+  private processing = false;
+  private pendingModes = new Map<string, AlignmentRequestMode>();
+  private lastGeminiCallAt = 0;
+  private runtime: QueueRuntimeStatus = {
+    activeHymnId: null,
+    stage: 'idle',
+    message: 'Idle',
+    waitSecondsRemaining: 0,
+  };
+
+  async init(): Promise<void> {
+    this.config = await loadConfig();
+    const state = await loadQueue();
+    this.hymns = state.hymns.map((h) => ({
+      ...h,
+      asrCached: h.audioSha256 ? hasCachedAsr(h.audioSha256) : h.asrCached,
+    }));
+    await this.persist();
+    // Resume any queued hymns on startup
+    if (this.hymns.some((h) => h.status === 'queued')) {
+      void this.triggerLoop();
+    }
+  }
+
+  getHymns(): HymnItem[] {
+    return this.hymns;
+  }
+
+  getHymn(id: string): HymnItem | undefined {
+    return this.hymns.find((h) => h.id === id);
+  }
+
+  getConfig(): AppConfig {
+    return this.config;
+  }
+
+  getRuntimeStatus(): QueueRuntimeStatus {
+    return this.runtime;
+  }
+
+  async updateConfig(nextConfig: AppConfig): Promise<AppConfig> {
+    this.config = await saveConfig(nextConfig);
+    this.emitSse({ type: 'config_updated', config: this.config });
+    return this.config;
+  }
+
+  async addHymn(hymn: HymnItem): Promise<HymnItem> {
+    this.hymns.unshift(hymn);
+    await this.persist();
+    this.emitSse({ type: 'hymn_updated', hymn });
+    void this.triggerLoop();
+    return hymn;
+  }
+
+  async updateHymn(
+    id: string,
+    patch: Partial<
+      Pick<
+        HymnItem,
+        | 'title'
+        | 'artist'
+        | 'includeMusicSymbols'
+        | 'rawLyrics'
+        | 'lines'
+        | 'globalOffsetMs'
+        | 'status'
+      >
+    >
+  ): Promise<HymnItem | null> {
+    const idx = this.hymns.findIndex((h) => h.id === id);
+    if (idx === -1) return null;
+    const updated: HymnItem = {
+      ...this.hymns[idx],
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    this.hymns[idx] = updated;
+    await this.persist();
+    this.emitSse({ type: 'hymn_updated', hymn: updated });
+    return updated;
+  }
+
+  async enqueueRealign(
+    id: string,
+    mode: AlignmentRequestMode = 'asr'
+  ): Promise<HymnItem | null> {
+    const idx = this.hymns.findIndex((h) => h.id === id);
+    if (idx === -1) return null;
+    this.pendingModes.set(id, mode);
+    const updated: HymnItem = {
+      ...this.hymns[idx],
+      status: 'queued',
+      errorMessage: undefined,
+      updatedAt: new Date().toISOString(),
+    };
+    this.hymns[idx] = updated;
+    await this.persist();
+    this.emitSse({ type: 'hymn_updated', hymn: updated });
+    void this.triggerLoop();
+    return updated;
+  }
+
+  async deleteHymn(id: string): Promise<HymnItem | null> {
+    const idx = this.hymns.findIndex((h) => h.id === id);
+    if (idx === -1) return null;
+    const [removed] = this.hymns.splice(idx, 1);
+    this.pendingModes.delete(id);
+    await this.persist();
+    this.emitSse({ type: 'hymn_deleted', id });
+    return removed;
+  }
+
+  private emitSse(payload: SseEventPayload): void {
+    this.emit('sse', payload);
+  }
+
+  private setRuntime(status: QueueRuntimeStatus): void {
+    this.runtime = status;
+    this.emitSse({ type: 'runtime_status', runtime: status });
+  }
+
+  private async persist(): Promise<void> {
+    await saveQueue({ hymns: this.hymns });
+  }
+
+  private async enforceCooldown(hymnId: string): Promise<void> {
+    const delayMs = this.config.rateLimitDelayMs;
+    if (delayMs <= 0 || this.lastGeminiCallAt === 0) return;
+    const elapsed = Date.now() - this.lastGeminiCallAt;
+    const remaining = delayMs - elapsed;
+    if (remaining <= 0) return;
+
+    const totalSec = Math.ceil(remaining / 1000);
+    for (let s = totalSec; s >= 1; s--) {
+      this.setRuntime({
+        activeHymnId: hymnId,
+        stage: 'cooldown',
+        message: `Rate-limit cooldown: ${s}s`,
+        waitSecondsRemaining: s,
+      });
+      await defaultSleep(Math.min(1000, remaining));
+    }
+  }
+
+  private retryTimer: ReturnType<typeof setInterval> | null = null;
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer) {
+      clearInterval(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+
+  private countdownRetry(hymnId: string, update: RetryStatusUpdate): void {
+    this.clearRetryTimer();
+    let secs = Math.max(1, Math.ceil(update.waitMs / 1000));
+    const emitCountdown = () => {
+      this.setRuntime({
+        activeHymnId: hymnId,
+        stage: 'retrying',
+        message: `${update.reason} — retrying in ${secs}s (${update.attempt}/${update.maxAttempts})`,
+        waitSecondsRemaining: secs,
+      });
+    };
+    emitCountdown();
+    this.retryTimer = setInterval(() => {
+      secs = Math.max(0, secs - 1);
+      if (secs <= 0) {
+        this.clearRetryTimer();
+      } else {
+        emitCountdown();
+      }
+    }, 1000);
+  }
+
+  private async triggerLoop(): Promise<void> {
+    if (this.processing) return;
+    this.processing = true;
+
+    try {
+      while (true) {
+        const next = this.hymns.find((h) => h.status === 'queued');
+        if (!next) break;
+
+        const mode = this.pendingModes.get(next.id) ?? 'asr';
+        this.pendingModes.delete(next.id);
+        await this.processSingleHymn(next.id, mode);
+      }
+    } finally {
+      this.processing = false;
+      this.setRuntime({
+        activeHymnId: null,
+        stage: 'idle',
+        message: 'Idle',
+        waitSecondsRemaining: 0,
+      });
+    }
+  }
+
+  private async processSingleHymn(
+    hymnId: string,
+    mode: AlignmentRequestMode
+  ): Promise<void> {
+    const getLive = () => this.hymns.find((h) => h.id === hymnId);
+    const current = getLive();
+    if (!current) return;
+
+    const audioPath = path.join(AUDIO_DIR, current.audioStoredFile);
+    const parsedLyrics = parseRawLyrics(current.rawLyrics, this.config.markerRules);
+
+    try {
+      let transcript;
+      if (mode === 'asr') {
+        const cachedAlready = hasCachedAsr(current.audioSha256);
+        if (!cachedAlready) {
+          await this.enforceCooldown(hymnId);
+          await this.setHymnStatus(hymnId, 'transcribing');
+          this.setRuntime({
+            activeHymnId: hymnId,
+            stage: 'transcribing',
+            message: `Transcribing "${current.title}" via Gemini 3.5 Transcribe…`,
+            waitSecondsRemaining: 0,
+          });
+        }
+
+        const asrResult = await transcribeAudioWithCache({
+          filePath: audioPath,
+          mimeType: current.audioMimeType,
+          sha256: current.audioSha256,
+          durationMs: current.audioDurationMs,
+          onRetry: (u) => this.countdownRetry(hymnId, u),
+          onRetryResume: (attempt, max) => {
+            this.clearRetryTimer();
+            this.setRuntime({
+              activeHymnId: hymnId,
+              stage: 'transcribing',
+              message: `Transcribing "${current.title}" (attempt ${attempt}/${max})…`,
+              waitSecondsRemaining: 0,
+            });
+          },
+        });
+        this.clearRetryTimer();
+        transcript = asrResult.transcript;
+        if (!asrResult.fromCache) {
+          this.lastGeminiCallAt = Date.now();
+        }
+        await this.patchHymnInternal(hymnId, { asrCached: true });
+      }
+
+      await this.enforceCooldown(hymnId);
+      await this.setHymnStatus(hymnId, 'aligning');
+      this.setRuntime({
+        activeHymnId: hymnId,
+        stage: 'aligning',
+        message:
+          mode === 'audio_direct'
+            ? `Audio-assisted aligning "${current.title}" via ${this.config.alignerModel}…`
+            : `Aligning "${current.title}" via ${this.config.alignerModel}…`,
+        waitSecondsRemaining: 0,
+      });
+
+      const lines = await alignHymnLyrics({
+        parsedLyrics,
+        audioDurationMs: current.audioDurationMs,
+        model: this.config.alignerModel,
+        thinkingLevel: this.config.thinkingLevel,
+        maxWordsPerLine: this.config.maxWordsPerLine,
+        pauseSplitThresholdMs: this.config.pauseSplitThresholdMs,
+        interludeTag: this.config.interludeTag,
+        interludeGapThresholdMs: this.config.interludeGapThresholdMs,
+        transcript: mode === 'asr' ? transcript : undefined,
+        audioFilePath: mode === 'audio_direct' ? audioPath : undefined,
+        audioMimeType: current.audioMimeType,
+        onRetry: (u) => this.countdownRetry(hymnId, u),
+        onRetryResume: (attempt, max) => {
+          this.clearRetryTimer();
+          this.setRuntime({
+            activeHymnId: hymnId,
+            stage: 'aligning',
+            message: `Aligning "${current.title}" via ${this.config.alignerModel} (attempt ${attempt}/${max})…`,
+            waitSecondsRemaining: 0,
+          });
+        },
+      });
+      this.clearRetryTimer();
+
+      this.lastGeminiCallAt = Date.now();
+      const needsReview = lines.some(
+        (l) => l.confidence === 'low' || l.spellingRestored
+      );
+      await this.patchHymnInternal(hymnId, {
+        lines,
+        status: needsReview ? 'needs_review' : 'ready',
+        errorMessage: undefined,
+        lastAlignmentMode: mode,
+      });
+    } catch (error) {
+      this.clearRetryTimer();
+      const message = error instanceof Error ? error.message : String(error);
+      await this.patchHymnInternal(hymnId, {
+        status: 'error',
+        errorMessage: message,
+      });
+    }
+  }
+
+  private async setHymnStatus(
+    id: string,
+    status: HymnItem['status']
+  ): Promise<void> {
+    await this.patchHymnInternal(id, { status });
+  }
+
+  private async patchHymnInternal(
+    id: string,
+    patch: Partial<HymnItem>
+  ): Promise<void> {
+    const idx = this.hymns.findIndex((h) => h.id === id);
+    if (idx === -1) return;
+    const updated: HymnItem = {
+      ...this.hymns[idx],
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    this.hymns[idx] = updated;
+    await this.persist();
+    this.emitSse({ type: 'hymn_updated', hymn: updated });
+  }
+}

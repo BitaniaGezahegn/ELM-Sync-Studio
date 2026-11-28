@@ -1,0 +1,115 @@
+export type AlignerModel = 'gemini-3.8-flash' | 'gemini-3.5-flash-lite';
+export type ThinkingLevel = 'low' | 'medium';
+export type LineConfidence = 'high' | 'medium' | 'low';
+export type HymnStatus =
+  | 'queued'
+  | 'transcribing'
+  | 'aligning'
+  | 'needs_review'
+  | 'ready'
+  | 'error';
+
+export interface MarkerRules {
+  chorusDefinitionMarkers: string[];
+  chorusRepeatPatterns: string[];
+  stripPatterns: string[];
+  stripInvisibleChars: boolean;
+  collapseMultiSpaces: boolean;
+  stripEthiopicPunctuation: boolean;
+}
+
+export interface AppConfig {
+  markerRules: MarkerRules;
+  alignerModel: AlignerModel;
+  thinkingLevel: ThinkingLevel;
+  maxWordsPerLine: number;
+  pauseSplitThresholdMs: number;
+  rateLimitDelayMs: number;
+  includeMusicSymbolsDefault: boolean;
+  interludeTag: string;
+  interludeGapThresholdMs: number;
+}
+
+export interface ParsedStanza {
+  index: number;
+  lines: string[];
+  isChorusDefinition: boolean;
+}
+
+export type ParsedSequenceItem =
+  | { type: 'chorus_ref'; rawMarker: string }
+  | { type: 'verse'; verseNumber: number; lines: string[]; isChorusDefinition: boolean };
+
+export interface ParsedLyrics {
+  chorusStanza: string[] | null;
+  chorusInferred: boolean;
+  sequence: ParsedSequenceItem[];
+  canonicalWords: string[];
+  strippedLines: string[];
+}
+
+export interface AsrWord {
+  word: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface CachedAsrTranscript {
+  audioSha256: string;
+  model: string;
+  audioDurationMs: number;
+  fullText: string;
+  words: AsrWord[];
+  createdAt: string;
+}
+
+export interface SyncedLine {
+  id: string;
+  startMs: number;
+  endMs?: number;
+  text: string;
+  confidence: LineConfidence;
+  note?: string;
+  isChorus?: boolean;
+  isInterludeTag?: boolean;
+  spellingRestored?: boolean;
+}
+
+export interface HymnItem {
+  id: string;
+  title: string;
+  artist: string;
+  includeMusicSymbols: boolean;
+  audioFileName: string;
+  audioStoredFile: string;
+  audioMimeType: string;
+  audioSha256: string;
+  audioDurationMs: number;
+  rawLyrics: string;
+  status: HymnStatus;
+  errorMessage?: string;
+  lines: SyncedLine[];
+  globalOffsetMs: number;
+  asrCached: boolean;
+  lastAlignmentMode?: 'asr' | 'audio_direct';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface QueueState {
+  hymns: HymnItem[];
+}
+
+export interface QueueRuntimeStatus {
+  activeHymnId: string | null;
+  stage: 'idle' | 'cooldown' | 'retrying' | 'transcribing' | 'aligning';
+  message: string;
+  waitSecondsRemaining: number;
+}
+
+export type SseEventPayload =
+  | { type: 'queue_snapshot'; hymns: HymnItem[]; runtime: QueueRuntimeStatus }
+  | { type: 'hymn_updated'; hymn: HymnItem }
+  | { type: 'hymn_deleted'; id: string }
+  | { type: 'runtime_status'; runtime: QueueRuntimeStatus }
+  | { type: 'config_updated'; config: AppConfig };
