@@ -1,6 +1,7 @@
 import express from 'express';
 import fsSync from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadEnv } from './env.js';
 import { QueueManager } from './queue/worker.js';
 import { createConfigRouter } from './routes/config.js';
@@ -44,10 +45,7 @@ export async function createApp() {
 
 const isDirectRun =
   process.argv[1] &&
-  path.resolve(process.argv[1]) ===
-    path.resolve(
-      new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
-    );
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isDirectRun) {
   const port = Number(process.env.PORT ?? 3001);
