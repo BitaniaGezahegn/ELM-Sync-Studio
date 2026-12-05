@@ -8,9 +8,23 @@ import type {
   SseEventPayload,
 } from '../../shared/types.js';
 import { alignHymnLyrics } from '../gemini/aligner.js';
-import { defaultSleep, type RetryStatusUpdate } from '../gemini/retry.js';
-import { hasCachedAsr, transcribeAudioWithCache } from '../gemini/transcribe.js';
-import { AUDIO_DIR, loadConfig, loadQueue, saveConfig, saveQueue } from '../store.js';
+import {
+  defaultSleep,
+  formatErrorMessage,
+  type RetryStatusUpdate,
+} from '../gemini/retry.js';
+import {
+  hasCachedAsr,
+  hasCachedAsrAny,
+  transcribeAudioWithCache,
+} from '../gemini/transcribe.js';
+import {
+  ensureAudioFileLocal,
+  loadConfig,
+  loadQueue,
+  saveConfig,
+  saveQueue,
+} from '../store.js';
 
 export type AlignmentRequestMode = 'asr' | 'audio_direct';
 
@@ -30,12 +44,18 @@ export class QueueManager extends EventEmitter {
   async init(): Promise<void> {
     this.config = await loadConfig();
     const state = await loadQueue();
-    this.hymns = state.hymns.map((h) => ({
-      ...h,
-      asrCached: h.audioSha256 ? hasCachedAsr(h.audioSha256) : h.asrCached,
-    }));
+    this.hymns = await Promise.all(
+      state.hymns.map(async (h) => ({
+        ...h,
+        status:
+          h.status === 'transcribing' || h.status === 'aligning' ? 'queued' : h.status,
+        asrCached: h.audioSha256
+          ? await hasCachedAsrAny(h.audioSha256)
+          : h.asrCached,
+      }))
+    );
     await this.persist();
-    // Resume any queued hymns on startup
+    // Resume any queued or interrupted hymns on startup
     if (this.hymns.some((h) => h.status === 'queued')) {
       void this.triggerLoop();
     }
@@ -79,6 +99,7 @@ export class QueueManager extends EventEmitter {
         | 'title'
         | 'artist'
         | 'includeMusicSymbols'
+        | 'released'
         | 'rawLyrics'
         | 'lines'
         | 'globalOffsetMs'
@@ -88,15 +109,48 @@ export class QueueManager extends EventEmitter {
   ): Promise<HymnItem | null> {
     const idx = this.hymns.findIndex((h) => h.id === id);
     if (idx === -1) return null;
+    const prev = this.hymns[idx];
+    const now = new Date().toISOString();
+    const releasePatch: Partial<Pick<HymnItem, 'released' | 'releasedAt'>> =
+      patch.released === undefined
+        ? {}
+        : patch.released
+          ? { released: true, releasedAt: prev.releasedAt ?? now }
+          : { released: false, releasedAt: undefined };
     const updated: HymnItem = {
-      ...this.hymns[idx],
+      ...prev,
       ...patch,
-      updatedAt: new Date().toISOString(),
+      ...releasePatch,
+      updatedAt: now,
     };
     this.hymns[idx] = updated;
     await this.persist();
     this.emitSse({ type: 'hymn_updated', hymn: updated });
     return updated;
+  }
+
+  async bulkSetReleased(ids: string[], released: boolean): Promise<HymnItem[]> {
+    const idSet = new Set(ids);
+    const now = new Date().toISOString();
+    const updatedItems: HymnItem[] = [];
+    this.hymns = this.hymns.map((h) => {
+      if (!idSet.has(h.id)) return h;
+      const next: HymnItem = {
+        ...h,
+        released,
+        releasedAt: released ? h.releasedAt ?? now : undefined,
+        updatedAt: now,
+      };
+      updatedItems.push(next);
+      return next;
+    });
+    if (updatedItems.length > 0) {
+      await this.persist();
+      for (const hymn of updatedItems) {
+        this.emitSse({ type: 'hymn_updated', hymn });
+      }
+    }
+    return updatedItems;
   }
 
   async enqueueRealign(
@@ -224,13 +278,20 @@ export class QueueManager extends EventEmitter {
     const current = getLive();
     if (!current) return;
 
-    const audioPath = path.join(AUDIO_DIR, current.audioStoredFile);
     const parsedLyrics = parseRawLyrics(current.rawLyrics, this.config.markerRules);
+    const hasLyrics = parsedLyrics.sequence.length > 0;
 
     try {
+      const audioPath = await ensureAudioFileLocal(current.audioStoredFile);
+      if (!audioPath) {
+        throw new Error(
+          `Audio file "${current.audioStoredFile}" was not found locally or in cloud storage.`
+        );
+      }
+
       let transcript;
       if (mode === 'asr') {
-        const cachedAlready = hasCachedAsr(current.audioSha256);
+        const cachedAlready = await hasCachedAsrAny(current.audioSha256);
         if (!cachedAlready) {
           await this.enforceCooldown(hymnId);
           await this.setHymnStatus(hymnId, 'transcribing');
@@ -273,8 +334,8 @@ export class QueueManager extends EventEmitter {
         stage: 'aligning',
         message:
           mode === 'audio_direct'
-            ? `Audio-assisted aligning "${current.title}" via ${this.config.alignerModel}…`
-            : `Aligning "${current.title}" via ${this.config.alignerModel}…`,
+            ? `Audio-assisted ${hasLyrics ? 'aligning' : 'transcribing'} "${current.title}" via ${this.config.alignerModel}…`
+            : `${hasLyrics ? 'Aligning' : 'Formatting auto-transcript for'} "${current.title}" via ${this.config.alignerModel}…`,
         waitSecondsRemaining: 0,
       });
 
@@ -304,9 +365,8 @@ export class QueueManager extends EventEmitter {
       this.clearRetryTimer();
 
       this.lastGeminiCallAt = Date.now();
-      const needsReview = lines.some(
-        (l) => l.confidence === 'low' || l.spellingRestored
-      );
+      const needsReview =
+        !hasLyrics || lines.some((l) => l.confidence === 'low' || l.spellingRestored);
       await this.patchHymnInternal(hymnId, {
         lines,
         status: needsReview ? 'needs_review' : 'ready',
@@ -315,7 +375,8 @@ export class QueueManager extends EventEmitter {
       });
     } catch (error) {
       this.clearRetryTimer();
-      const message = error instanceof Error ? error.message : String(error);
+      const message = formatErrorMessage(error);
+      console.error(`Failed processing hymn "${current.title}" (${hymnId}):`, error);
       await this.patchHymnInternal(hymnId, {
         status: 'error',
         errorMessage: message,

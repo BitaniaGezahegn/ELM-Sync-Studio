@@ -5,26 +5,39 @@ import {
   Clock,
   CopyPlus,
   Eye,
+  FileEdit,
   Filter,
   Loader2,
   RefreshCw,
+  Repeat,
+  Rocket,
   Scissors,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  applyChorusSplitEdit,
+  applyChorusTextEdit,
+  findMatchingChorusLineIndices,
+  getContiguousChorusBlocks,
+  syncChorusBlockToAllRepeats,
+} from '../../../shared/chorusSync.js';
 import {
   formatElmLrc,
   formatHeaderLine,
   formatTimestampMs,
 } from '../../../shared/lrcFormatter.js';
-import type { HymnItem, SyncedLine } from '../../../shared/types.js';
+import type { AppConfig, HymnItem, SyncedLine } from '../../../shared/types.js';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.js';
 import { AudioBar } from './AudioBar.js';
 import { ExportMenu } from './ExportMenu.js';
+import { LyricsEditorPanel } from './LyricsEditorPanel.js';
 
 interface SyncStudioProps {
   hymn: HymnItem;
+  config: AppConfig | null;
   maxWordsPerLine: number;
   onPatch: (
     id: string,
@@ -32,20 +45,26 @@ interface SyncStudioProps {
       title: string;
       artist: string;
       includeMusicSymbols: boolean;
+      released: boolean;
       rawLyrics: string;
       lines: SyncedLine[];
       globalOffsetMs: number;
       status: HymnItem['status'];
     }>
   ) => Promise<void>;
+  onSaveConfig: (nextConfig: AppConfig) => Promise<void>;
   onRealign: (id: string, mode: 'asr' | 'audio_direct') => Promise<void>;
+  onNotify?: (message: string) => void;
 }
 
 export function SyncStudio({
   hymn,
+  config,
   maxWordsPerLine,
   onPatch,
+  onSaveConfig,
   onRealign,
+  onNotify,
 }: SyncStudioProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const editInputRef = useRef<HTMLInputElement | null>(null);
@@ -64,6 +83,11 @@ export function SyncStudio({
   const [flaggedOnly, setFlaggedOnly] = useState(false);
   const [showLrcPreview, setShowLrcPreview] = useState(false);
   const [customOffsetInput, setCustomOffsetInput] = useState('0');
+  const [rawModalOpen, setRawModalOpen] = useState(false);
+  const [rawLyricsDraft, setRawLyricsDraft] = useState(hymn.rawLyrics);
+  const [savingRawLyrics, setSavingRawLyrics] = useState(false);
+  const [syncChorusEdits, setSyncChorusEdits] = useState(true);
+  const [editSyncThisTime, setEditSyncThisTime] = useState(true);
 
   useEffect(() => {
     setTitleDraft(hymn.title);
@@ -74,6 +98,8 @@ export function SyncStudio({
     setSelectedIdx(0);
     setEditingLineId(null);
     setCustomOffsetInput(String(hymn.globalOffsetMs));
+    setRawModalOpen(false);
+    setRawLyricsDraft(hymn.rawLyrics);
   }, [hymn.id]);
 
   useEffect(() => {
@@ -210,6 +236,7 @@ export function SyncStudio({
     if (!target) return;
     setEditingLineId(target.id);
     setEditingText(target.text);
+    setEditSyncThisTime(syncChorusEdits);
     setTimeout(() => editInputRef.current?.focus(), 0);
   };
 
@@ -217,10 +244,16 @@ export function SyncStudio({
     const cleaned = editingText.replace(/\s+/g, ' ').trim();
     setEditingLineId(null);
     if (!cleaned) return;
-    const nextLines = hymn.lines.map((l, i) =>
-      i === idx ? { ...l, text: cleaned } : l
+    const { lines: nextLines, updatedCount } = applyChorusTextEdit(
+      hymn.lines,
+      idx,
+      cleaned,
+      editSyncThisTime
     );
     commitLines(nextLines);
+    if (updatedCount > 1) {
+      onNotify?.(`Updated all ${updatedCount} chorus/matching occurrences`);
+    }
   };
 
   const splitEditLineAtCursor = (idx: number) => {
@@ -234,28 +267,51 @@ export function SyncStudio({
     const nextLineStart = hymn.lines[idx + 1]?.startMs ?? target.startMs + 3000;
     const midMs = Math.round((target.startMs + nextLineStart) / 2);
 
-    const updatedFirst: SyncedLine = { ...target, text: left };
-    const second: SyncedLine = {
-      id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      startMs: midMs,
-      text: right,
-      confidence: 'medium',
-      note: 'manual split',
-    };
-    const nextLines = [
-      ...hymn.lines.slice(0, idx),
-      updatedFirst,
-      second,
-      ...hymn.lines.slice(idx + 1),
-    ];
+    const { lines: nextLines, splitCount } = applyChorusSplitEdit(
+      hymn.lines,
+      idx,
+      left,
+      right,
+      midMs,
+      editSyncThisTime,
+      durationMs || undefined
+    );
     setEditingLineId(null);
     commitLines(nextLines);
     setSelectedIdx(idx + 1);
+    if (splitCount > 1) {
+      onNotify?.(`Split line across all ${splitCount} matching occurrences`);
+    }
   };
 
+  const handleSyncSelectedChorusBlock = () => {
+    const { lines: nextLines, blocksUpdated } = syncChorusBlockToAllRepeats(
+      hymn.lines,
+      selectedIdx
+    );
+    if (blocksUpdated === 0) {
+      onNotify?.('No other chorus blocks of matching length found');
+      return;
+    }
+    commitLines(nextLines);
+    onNotify?.(`Synced chorus block text to ${blocksUpdated} repeat(s)`);
+  };
+
+  const selectedChorusBlockRepeats = useMemo(() => {
+    const blocks = getContiguousChorusBlocks(hymn.lines);
+    const currentBlock = blocks.find(
+      (b) => selectedIdx >= b.startIdx && selectedIdx <= b.endIdx
+    );
+    if (!currentBlock) return 0;
+    const len = currentBlock.endIdx - currentBlock.startIdx + 1;
+    return blocks.filter(
+      (b) => b.startIdx !== currentBlock.startIdx && b.endIdx - b.startIdx + 1 === len
+    ).length;
+  }, [hymn.lines, selectedIdx]);
+
   useKeyboardShortcuts({
-    enabled: true,
-    isEditingText: editingLineId !== null,
+    enabled: !rawModalOpen,
+    isEditingText: editingLineId !== null || rawModalOpen,
     onTogglePlay: togglePlay,
     onMoveSelection: (delta) => {
       if (hymn.lines.length === 0) return;
@@ -378,14 +434,47 @@ export function SyncStudio({
                 {hymn.status === 'ready' ? 'Marked Ready' : 'Mark Ready'}
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => void onPatch(hymn.id, { released: !hymn.released })}
+              title={
+                hymn.released && hymn.releasedAt
+                  ? `Released on ${new Date(hymn.releasedAt).toLocaleString()} (click to unmark)`
+                  : 'Toggle Released status'
+              }
+              className={`px-3 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition ${
+                hymn.released
+                  ? 'bg-teal-950/80 border-teal-600 text-teal-200 hover:bg-teal-900/80'
+                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-teal-600/60 hover:text-teal-200'
+              }`}
+            >
+              <Rocket className="w-3.5 h-3.5" />
+              {hymn.released ? 'Released' : 'Mark Released'}
+            </button>
             <ExportMenu hymn={{ ...hymn, title: titleDraft, artist: artistDraft }} />
           </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <code className="text-amber-300/90 bg-slate-950 px-2.5 py-1 rounded border border-slate-800">
-            {formatHeaderLine(titleDraft, artistDraft, hymn.includeMusicSymbols)}
-          </code>
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="text-amber-300/90 bg-slate-950 px-2.5 py-1 rounded border border-slate-800">
+              {formatHeaderLine(titleDraft, artistDraft, hymn.includeMusicSymbols)}
+            </code>
+            {!hymn.rawLyrics.trim() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRawLyricsDraft(hymn.rawLyrics);
+                  setRawModalOpen(true);
+                }}
+                title="No lyric sheet was provided—click to paste text or an image to lock canonical spelling"
+                className="px-2 py-0.5 rounded bg-amber-950/70 border border-amber-700/60 text-amber-200 hover:bg-amber-900/70 inline-flex items-center gap-1 text-[11px]"
+              >
+                <Sparkles className="w-3 h-3 text-amber-400" />
+                Auto-transcribed (No lyric sheet)
+              </button>
+            )}
+          </div>
           <span className="text-slate-500 truncate">{hymn.audioFileName}</span>
         </div>
       </header>
@@ -432,6 +521,46 @@ export function SyncStudio({
             <AudioLines className="w-3.5 h-3.5 text-amber-400" />
             Audio-Assisted Re-align
           </button>
+
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => {
+              setRawLyricsDraft(hymn.rawLyrics);
+              setRawModalOpen(true);
+            }}
+            title="Edit raw lyrics, add ❴አዝ❵ / አዝ===== markers, or clean Telegram text"
+            className="px-2.5 py-1.5 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 inline-flex items-center gap-1.5"
+          >
+            <FileEdit className="w-3.5 h-3.5 text-emerald-400" />
+            Edit Lyrics &amp; አዝ
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSyncChorusEdits((v) => !v)}
+            title="When ON, editing or splitting a chorus / repeated line updates all matching occurrences everywhere"
+            className={`px-2.5 py-1.5 rounded-md border inline-flex items-center gap-1.5 transition ${
+              syncChorusEdits
+                ? 'bg-indigo-950/80 border-indigo-600/80 text-indigo-200'
+                : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Repeat className="w-3.5 h-3.5 text-indigo-300" />
+            Sync Chorus Edits: {syncChorusEdits ? 'ON' : 'OFF'}
+          </button>
+
+          {selectedChorusBlockRepeats > 0 && (
+            <button
+              type="button"
+              onClick={handleSyncSelectedChorusBlock}
+              title="Copy the text of the selected chorus block to all other chorus repeats (keeps their timestamps)"
+              className="px-2.5 py-1.5 rounded-md border border-indigo-700/70 bg-indigo-950/50 hover:bg-indigo-900/60 text-indigo-200 inline-flex items-center gap-1"
+            >
+              <Repeat className="w-3 h-3" />
+              Sync Block ({selectedChorusBlockRepeats + 1}x)
+            </button>
+          )}
 
           {flaggedIndices.length > 0 && (
             <>
@@ -599,7 +728,7 @@ export function SyncStudio({
 
                   <div className="flex-1 min-w-0">
                     {isEditing ? (
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <input
                           ref={editInputRef}
                           type="text"
@@ -616,8 +745,29 @@ export function SyncStudio({
                               setEditingLineId(null);
                             }
                           }}
-                          className="flex-1 px-2.5 py-1 text-sm rounded bg-slate-950 border border-amber-500 text-slate-100 focus:outline-none"
+                          className="flex-1 min-w-[180px] px-2.5 py-1 text-sm rounded bg-slate-950 border border-amber-500 text-slate-100 focus:outline-none"
                         />
+                        {(() => {
+                          const matchCount = findMatchingChorusLineIndices(
+                            hymn.lines,
+                            idx
+                          ).length;
+                          if (matchCount <= 1) return null;
+                          return (
+                            <label
+                              title="Apply this edit/split to all matching chorus occurrences"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-indigo-950/70 border border-indigo-700/70 text-[11px] text-indigo-200 cursor-pointer select-none"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={editSyncThisTime}
+                                onChange={(e) => setEditSyncThisTime(e.target.checked)}
+                                className="accent-indigo-400"
+                              />
+                              Apply to all {matchCount}x
+                            </label>
+                          );
+                        })()}
                         <button
                           type="button"
                           onClick={() => splitEditLineAtCursor(idx)}
@@ -646,11 +796,28 @@ export function SyncStudio({
                         >
                           {line.text}
                         </span>
-                        {line.isChorus && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-950/80 border border-indigo-800 text-indigo-300">
-                            አዝ
-                          </span>
-                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const nextLines = hymn.lines.map((l, i) =>
+                              i === idx ? { ...l, isChorus: !l.isChorus } : l
+                            );
+                            commitLines(nextLines);
+                          }}
+                          title={
+                            line.isChorus
+                              ? 'Chorus line (click to unmark አዝ)'
+                              : 'Mark line as Chorus (አዝ)'
+                          }
+                          className={`text-[10px] px-1.5 py-0.5 rounded border transition ${
+                            line.isChorus
+                              ? 'bg-indigo-950/80 border-indigo-800 text-indigo-300 hover:bg-indigo-900'
+                              : 'opacity-0 group-hover:opacity-100 bg-slate-900 border-slate-700 text-slate-400 hover:text-indigo-300'
+                          }`}
+                        >
+                          {line.isChorus ? 'አዝ' : '+አዝ'}
+                        </button>
                         {line.spellingRestored && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-800 text-emerald-300 inline-flex items-center gap-0.5">
                             <Sparkles className="w-2.5 h-2.5" />
@@ -764,6 +931,99 @@ export function SyncStudio({
           <kbd className="px-1 py-0.5 rounded bg-slate-800 text-slate-200">Ctrl+Backspace</kbd> Delete
         </span>
       </footer>
+
+      {rawModalOpen && config && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-xl w-full max-w-3xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold text-slate-100">
+                  Edit Raw Lyrics &amp; አዝ Markers
+                </h3>
+                <p className="text-xs text-slate-400 truncate">{hymn.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRawModalOpen(false)}
+                className="p-1 rounded text-slate-400 hover:text-slate-200 hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto">
+              <LyricsEditorPanel
+                rawLyrics={rawLyricsDraft}
+                onChange={setRawLyricsDraft}
+                markerRules={config.markerRules}
+                config={config}
+                onSaveConfig={onSaveConfig}
+                onExtractedMetadata={(meta) => {
+                  const patch: Partial<{ title: string; artist: string }> = {};
+                  if (meta.artist && !artistDraft.trim()) {
+                    setArtistDraft(meta.artist);
+                    patch.artist = meta.artist;
+                  }
+                  if (meta.title && !titleDraft.trim()) {
+                    setTitleDraft(meta.title);
+                    patch.title = meta.title;
+                  }
+                  if (Object.keys(patch).length > 0) {
+                    void onPatch(hymn.id, patch);
+                  }
+                }}
+                rows={11}
+                showLoadTxt={false}
+              />
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-800 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRawModalOpen(false)}
+                className="px-4 py-2 text-xs rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingRawLyrics}
+                onClick={async () => {
+                  setSavingRawLyrics(true);
+                  try {
+                    await onPatch(hymn.id, { rawLyrics: rawLyricsDraft });
+                    setRawModalOpen(false);
+                  } finally {
+                    setSavingRawLyrics(false);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100 disabled:opacity-40"
+              >
+                Save Lyrics Only
+              </button>
+              <button
+                type="button"
+                disabled={savingRawLyrics}
+                onClick={async () => {
+                  setSavingRawLyrics(true);
+                  try {
+                    await onPatch(hymn.id, { rawLyrics: rawLyricsDraft });
+                    await onRealign(hymn.id, 'asr');
+                    setRawModalOpen(false);
+                  } finally {
+                    setSavingRawLyrics(false);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40"
+              >
+                {rawLyricsDraft.trim()
+                  ? `Save & Re-align ${hymn.asrCached ? '(Cached ASR)' : ''}`
+                  : `Auto-Transcribe ${hymn.asrCached ? '(Cached ASR)' : ''}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

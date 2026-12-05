@@ -14,9 +14,18 @@ import {
   parseTitleArtistFromFileName,
   readAudioDurationMs,
 } from '../audioInfo.js';
-import { hasCachedAsr } from '../gemini/transcribe.js';
+import { extractLyricsFromImages } from '../gemini/ocrLyrics.js';
+import { formatErrorMessage } from '../gemini/retry.js';
+import { hasCachedAsrAny } from '../gemini/transcribe.js';
 import type { AlignmentRequestMode, QueueManager } from '../queue/worker.js';
-import { AUDIO_DIR, EXPORTS_DIR, ensureWorkspaceDirs } from '../store.js';
+import {
+  AUDIO_DIR,
+  deleteAudioFile,
+  ensureAudioFileLocal,
+  ensureWorkspaceDirs,
+  persistAudioFile,
+  saveExportFile,
+} from '../store.js';
 
 const SyncedLineSchema = z.object({
   id: z.string(),
@@ -34,12 +43,18 @@ const PatchHymnSchema = z.object({
   title: z.string().optional(),
   artist: z.string().optional(),
   includeMusicSymbols: z.boolean().optional(),
+  released: z.boolean().optional(),
   rawLyrics: z.string().optional(),
   lines: z.array(SyncedLineSchema).optional(),
   globalOffsetMs: z.number().int().optional(),
   status: z
     .enum(['queued', 'transcribing', 'aligning', 'needs_review', 'ready', 'error'])
     .optional(),
+});
+
+const BulkReleaseSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1),
+  released: z.boolean(),
 });
 
 const upload = multer({
@@ -61,6 +76,14 @@ const upload = multer({
   },
 });
 
+const imageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 15 * 1024 * 1024,
+    files: 6,
+  },
+});
+
 export function createHymnsRouter(queue: QueueManager): Router {
   const router = Router();
 
@@ -76,11 +99,6 @@ export function createHymnsRouter(queue: QueueManager): Router {
       }
 
       const rawLyrics = String(req.body.rawLyrics ?? '').trim();
-      if (!rawLyrics) {
-        await fs.rm(req.file.path, { force: true });
-        res.status(400).json({ error: 'Raw lyrics text is required.' });
-        return;
-      }
 
       // Multer decodes originalname as latin1 on some platforms; restore UTF-8 Amharic names cleanly
       const originalName = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
@@ -94,11 +112,16 @@ export function createHymnsRouter(queue: QueueManager): Router {
         req.body.includeMusicSymbols !== undefined
           ? String(req.body.includeMusicSymbols) === 'true'
           : config.includeMusicSymbolsDefault;
+      const released = String(req.body.released) === 'true';
 
       const [sha256, durationMs] = await Promise.all([
         computeFileSha256(req.file.path),
         readAudioDurationMs(req.file.path),
       ]);
+
+      const audioMimeType = inferAudioMimeType(originalName, req.file.mimetype);
+      await persistAudioFile(req.file.filename, audioMimeType);
+      const asrCached = await hasCachedAsrAny(sha256);
 
       const now = new Date().toISOString();
       const hymn: HymnItem = {
@@ -106,16 +129,18 @@ export function createHymnsRouter(queue: QueueManager): Router {
         title,
         artist,
         includeMusicSymbols,
+        released,
+        releasedAt: released ? now : undefined,
         audioFileName: originalName,
         audioStoredFile: req.file.filename,
-        audioMimeType: inferAudioMimeType(originalName, req.file.mimetype),
+        audioMimeType,
         audioSha256: sha256,
         audioDurationMs: durationMs,
         rawLyrics,
         status: 'queued',
         lines: [],
         globalOffsetMs: 0,
-        asrCached: hasCachedAsr(sha256),
+        asrCached,
         createdAt: now,
         updatedAt: now,
       };
@@ -160,8 +185,7 @@ export function createHymnsRouter(queue: QueueManager): Router {
       res.status(404).json({ error: 'Hymn not found.' });
       return;
     }
-    const audioPath = path.join(AUDIO_DIR, removed.audioStoredFile);
-    await fs.rm(audioPath, { force: true }).catch(() => {});
+    await deleteAudioFile(removed.audioStoredFile);
     res.json({ ok: true, id: removed.id });
   });
 
@@ -171,9 +195,9 @@ export function createHymnsRouter(queue: QueueManager): Router {
       res.status(404).json({ error: 'Hymn not found.' });
       return;
     }
-    const filePath = path.join(AUDIO_DIR, hymn.audioStoredFile);
-    if (!fsSync.existsSync(filePath)) {
-      res.status(404).json({ error: 'Audio file missing on disk.' });
+    const filePath = await ensureAudioFileLocal(hymn.audioStoredFile);
+    if (!filePath) {
+      res.status(404).json({ error: 'Audio file missing from storage.' });
       return;
     }
 
@@ -214,8 +238,7 @@ export function createHymnsRouter(queue: QueueManager): Router {
       globalOffsetMs: hymn.globalOffsetMs,
     });
     const fileName = buildExportFileName(hymn.title, hymn.artist);
-    await ensureWorkspaceDirs();
-    await fs.writeFile(path.join(EXPORTS_DIR, fileName), content, 'utf8');
+    await saveExportFile(fileName, content);
 
     const encodedName = encodeURIComponent(fileName);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -226,12 +249,53 @@ export function createHymnsRouter(queue: QueueManager): Router {
     res.send(content);
   });
 
+  router.post('/ocr-lyrics', imageUpload.array('images', 6), async (req, res) => {
+    try {
+      const files = Array.isArray(req.files) ? req.files : [];
+      if (files.length === 0) {
+        res.status(400).json({ error: 'At least one image file is required.' });
+        return;
+      }
+      const images = files.map((file) => ({
+        buffer: file.buffer,
+        mimeType: file.mimetype || 'image/png',
+      }));
+      const result = await extractLyricsFromImages({
+        images,
+        model: queue.getConfig().ocrModel ?? 'gemini-4-hydrogen',
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: formatErrorMessage(err),
+      });
+    }
+  });
+
+  router.post('/bulk-release', async (req, res) => {
+    const parsed = BulkReleaseSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.flatten() });
+      return;
+    }
+    const updated = await queue.bulkSetReleased(parsed.data.ids, parsed.data.released);
+    res.json({ updated });
+  });
+
   router.post('/export-all', async (req, res) => {
-    const scope = req.body?.scope === 'all_synced' ? 'all_synced' : 'ready';
+    const scope =
+      req.body?.scope === 'all_synced'
+        ? 'all_synced'
+        : req.body?.scope === 'unreleased_ready'
+          ? 'unreleased_ready'
+          : 'ready';
     const candidates = queue.getHymns().filter((h) => {
       if (h.lines.length === 0) return false;
       if (scope === 'all_synced') {
         return h.status === 'ready' || h.status === 'needs_review';
+      }
+      if (scope === 'unreleased_ready') {
+        return h.status === 'ready' && !h.released;
       }
       return h.status === 'ready';
     });
@@ -267,7 +331,7 @@ export function createHymnsRouter(queue: QueueManager): Router {
         globalOffsetMs: h.globalOffsetMs,
       });
 
-      await fs.writeFile(path.join(EXPORTS_DIR, fileName), content, 'utf8');
+      await saveExportFile(fileName, content);
       archive.append(content, { name: fileName });
     }
 

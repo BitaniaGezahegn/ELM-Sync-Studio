@@ -21,6 +21,246 @@ function escapeRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+export type SimplePatternMode =
+  | 'exact'
+  | 'starts_with'
+  | 'contains'
+  | 'word_with_symbols';
+
+export function compileSimplePattern(text: string, mode: SimplePatternMode): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  const escaped = escapeRegExp(trimmed);
+  switch (mode) {
+    case 'exact':
+      return `^${escaped}$`;
+    case 'starts_with':
+      return `^${escaped}`;
+    case 'word_with_symbols':
+      return `^${escaped}[=\\-_.*~\\s]*$`;
+    case 'contains':
+      return escaped;
+  }
+}
+
+function unescapeSimpleText(escaped: string): string {
+  return escaped.replace(/\\([.*+?^${}()|[\]\\])/g, '$1');
+}
+
+function hasUnescapedRegexMeta(patternFragment: string): boolean {
+  const withoutEscaped = patternFragment.replace(/\\./g, '');
+  return /[.*+?^${}()|[\]\\]/.test(withoutEscaped);
+}
+
+export function describePatternHuman(pattern: string): {
+  label: string;
+  isCustomRegex: boolean;
+} {
+  const p = pattern.trim();
+  if (p === '^አዝ[=\\-_\\s]*$' || p === '^አዝ[=\\-_.*~\\s]*$') {
+    return { label: 'አዝ (with optional === / ---)', isCustomRegex: false };
+  }
+  if (p === '^አዝ[=\\-_\\s]*(\\(.*\\))?$') {
+    return { label: 'አዝ===== (with optional channel link)', isCustomRegex: false };
+  }
+  if (p === '^@[A-Za-z0-9_]+$') {
+    return { label: 'Telegram @handles', isCustomRegex: false };
+  }
+  if (p === '^[=\\-_]{3,}$') {
+    return { label: 'Divider lines (=== / ---)', isCustomRegex: false };
+  }
+
+  const wordSymMatch =
+    p.match(/^\^(.+)\[=\\-_.*~\\s\]\*\$$/) || p.match(/^\^(.+)\[=\\-_\\s\]\*\$$/);
+  if (wordSymMatch && !hasUnescapedRegexMeta(wordSymMatch[1])) {
+    return {
+      label: `Repeat word: "${unescapeSimpleText(wordSymMatch[1])}" (+ optional ===)`,
+      isCustomRegex: false,
+    };
+  }
+
+  const exactMatch = p.match(/^\^(.+)\$$/);
+  if (exactMatch && !hasUnescapedRegexMeta(exactMatch[1])) {
+    return {
+      label: `Exact line: "${unescapeSimpleText(exactMatch[1])}"`,
+      isCustomRegex: false,
+    };
+  }
+
+  const startsMatch = p.match(/^\^(.+)$/);
+  if (startsMatch && !hasUnescapedRegexMeta(startsMatch[1])) {
+    return {
+      label: `Starts with: "${unescapeSimpleText(startsMatch[1])}"`,
+      isCustomRegex: false,
+    };
+  }
+
+  if (!hasUnescapedRegexMeta(p)) {
+    return {
+      label: `Contains: "${unescapeSimpleText(p)}"`,
+      isCustomRegex: false,
+    };
+  }
+
+  return { label: p, isCustomRegex: true };
+}
+
+export function cleanLyricsWithRules(
+  rawLyrics: string,
+  rules: MarkerRules
+): { cleaned: string; removedLines: string[] } {
+  const stripRegexes = compileRegexList(rules.stripPatterns);
+  const rawLines = rawLyrics.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const outLines: string[] = [];
+  const removedLines: string[] = [];
+  let prevBlank = true;
+
+  for (const rawLine of rawLines) {
+    const cleaned = cleanRawLine(rawLine, rules);
+    if (!cleaned) {
+      if (!prevBlank) {
+        outLines.push('');
+        prevBlank = true;
+      }
+      continue;
+    }
+    if (stripRegexes.some((rx) => rx.test(cleaned))) {
+      removedLines.push(cleaned);
+      continue;
+    }
+    outLines.push(cleaned);
+    prevBlank = false;
+  }
+
+  while (outLines.length > 0 && outLines[outLines.length - 1] === '') {
+    outLines.pop();
+  }
+
+  return {
+    cleaned: outLines.join('\n'),
+    removedLines,
+  };
+}
+
+export function toggleChorusMarkerAtPosition(
+  rawLyrics: string,
+  cursorPos: number,
+  marker: string,
+  allChorusMarkers: string[]
+): { text: string; added: boolean } {
+  const normalized = rawLyrics.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const safeCursor = Math.max(0, Math.min(normalized.length, cursorPos));
+  const lines = normalized.split('\n');
+
+  // Locate line index containing cursorPos
+  let offset = 0;
+  let targetLineIdx = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const lineEnd = offset + lines[i].length;
+    if (safeCursor <= lineEnd || i === lines.length - 1) {
+      targetLineIdx = i;
+      break;
+    }
+    offset = lineEnd + 1;
+  }
+
+  // Find stanza bounds around targetLineIdx
+  let stanzaStart = targetLineIdx;
+  while (stanzaStart > 0 && lines[stanzaStart - 1].trim() !== '') {
+    stanzaStart -= 1;
+  }
+  let stanzaEnd = targetLineIdx;
+  while (stanzaEnd < lines.length - 1 && lines[stanzaEnd + 1].trim() !== '') {
+    stanzaEnd += 1;
+  }
+
+  // Check if any line in this stanza already has a chorus definition marker
+  let hasMarker = false;
+  for (let i = stanzaStart; i <= stanzaEnd; i++) {
+    for (const m of allChorusMarkers) {
+      const tm = m.trim();
+      if (tm && lines[i].includes(tm)) {
+        hasMarker = true;
+        lines[i] = lines[i]
+          .replace(new RegExp(escapeRegExp(tm), 'gu'), '')
+          .replace(/\s+/g, ' ')
+          .trim();
+      }
+    }
+  }
+
+  if (hasMarker) {
+    return { text: lines.join('\n'), added: false };
+  }
+
+  // Tag the last non-empty line (or current line if non-empty) of the stanza
+  const lineToTag = lines[stanzaEnd].trim() ? stanzaEnd : targetLineIdx;
+  const current = lines[lineToTag].trimEnd();
+  lines[lineToTag] = current ? `${current} ${marker}` : marker;
+  return { text: lines.join('\n'), added: true };
+}
+
+export function collapseRepeatedChorusStanzas(
+  rawLyrics: string,
+  rules: MarkerRules,
+  repeatPlaceholder = 'አዝ====='
+): { text: string; replacedCount: number } {
+  const normalized = rawLyrics.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const parsed = parseRawLyrics(normalized, rules);
+  const blocks = normalized
+    .split(/\n\s*\n+/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  if (blocks.length < 2) {
+    return { text: normalized, replacedCount: 0 };
+  }
+
+  const normalizeBlock = (block: string) => {
+    const cleanedLines: string[] = [];
+    for (const rawLine of block.split('\n')) {
+      let line = cleanRawLine(rawLine, rules);
+      for (const marker of rules.chorusDefinitionMarkers) {
+        const tm = marker.trim();
+        if (tm && line.includes(tm)) {
+          line = line.replace(new RegExp(escapeRegExp(tm), 'gu'), '');
+        }
+      }
+      line = line.replace(/\s+/g, ' ').trim();
+      if (line) cleanedLines.push(line);
+    }
+    return cleanedLines.join('\n');
+  };
+
+  const chorusNormalized = parsed.chorusStanza
+    ? parsed.chorusStanza.join('\n')
+    : normalizeBlock(blocks[0]);
+
+  if (!chorusNormalized) {
+    return { text: normalized, replacedCount: 0 };
+  }
+
+  let seenFirstChorus = false;
+  let replacedCount = 0;
+  const nextBlocks = blocks.map((block) => {
+    const norm = normalizeBlock(block);
+    if (norm === chorusNormalized) {
+      if (!seenFirstChorus) {
+        seenFirstChorus = true;
+        return block;
+      }
+      replacedCount += 1;
+      return repeatPlaceholder;
+    }
+    return block;
+  });
+
+  return {
+    text: nextBlocks.join('\n\n'),
+    replacedCount,
+  };
+}
+
 export function cleanRawLine(line: string, rules: MarkerRules): string {
   let out = line;
   if (rules.stripInvisibleChars) {

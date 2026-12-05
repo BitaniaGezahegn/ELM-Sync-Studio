@@ -2,6 +2,14 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import type { AppConfig, HymnItem, QueueState } from '../shared/types.js';
+import {
+  isR2Enabled,
+  r2DeleteObject,
+  r2DownloadToFile,
+  r2GetText,
+  r2PutFile,
+  r2PutText,
+} from './storage/r2.js';
 
 export const WORKSPACE_DIR = path.resolve(process.cwd(), 'workspace');
 export const AUDIO_DIR = path.join(WORKSPACE_DIR, 'audio');
@@ -20,11 +28,12 @@ export const DEFAULT_CONFIG: AppConfig = {
     stripEthiopicPunctuation: false,
   },
   alignerModel: 'gemini-3.8-flash',
+  ocrModel: 'gemini-4-hydrogen',
   thinkingLevel: 'medium',
   maxWordsPerLine: 6,
   pauseSplitThresholdMs: 900,
   rateLimitDelayMs: 4000,
-  includeMusicSymbolsDefault: false,
+  includeMusicSymbolsDefault: true,
   interludeTag: '',
   interludeGapThresholdMs: 7000,
 };
@@ -46,13 +55,30 @@ async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
 
 export async function loadConfig(): Promise<AppConfig> {
   await ensureWorkspaceDirs();
-  if (!fsSync.existsSync(CONFIG_PATH)) {
-    await writeJsonAtomic(CONFIG_PATH, DEFAULT_CONFIG);
-    return structuredClone(DEFAULT_CONFIG);
+  let raw: string | null = null;
+  let loadedFromR2 = false;
+
+  if (isR2Enabled()) {
+    raw = await r2GetText('config.json');
+    if (raw !== null) {
+      loadedFromR2 = true;
+      await writeJsonAtomic(CONFIG_PATH, JSON.parse(raw.replace(/^\uFEFF/, '')));
+    }
   }
-  const raw = (await fs.readFile(CONFIG_PATH, 'utf8')).replace(/^\uFEFF/, '');
-  const parsed = JSON.parse(raw) as Partial<AppConfig>;
-  return {
+
+  if (raw === null) {
+    if (!fsSync.existsSync(CONFIG_PATH)) {
+      await writeJsonAtomic(CONFIG_PATH, DEFAULT_CONFIG);
+      if (isR2Enabled()) {
+        await r2PutText('config.json', JSON.stringify(DEFAULT_CONFIG, null, 2));
+      }
+      return structuredClone(DEFAULT_CONFIG);
+    }
+    raw = await fs.readFile(CONFIG_PATH, 'utf8');
+  }
+
+  const parsed = JSON.parse(raw.replace(/^\uFEFF/, '')) as Partial<AppConfig>;
+  const merged: AppConfig = {
     ...DEFAULT_CONFIG,
     ...parsed,
     markerRules: {
@@ -60,23 +86,48 @@ export async function loadConfig(): Promise<AppConfig> {
       ...(parsed.markerRules ?? {}),
     },
   };
+
+  if (isR2Enabled() && !loadedFromR2) {
+    await r2PutText('config.json', JSON.stringify(merged, null, 2));
+  }
+
+  return merged;
 }
 
 export async function saveConfig(config: AppConfig): Promise<AppConfig> {
   await ensureWorkspaceDirs();
   await writeJsonAtomic(CONFIG_PATH, config);
+  if (isR2Enabled()) {
+    await r2PutText('config.json', JSON.stringify(config, null, 2));
+  }
   return config;
 }
 
 export async function loadQueue(): Promise<QueueState> {
   await ensureWorkspaceDirs();
-  if (!fsSync.existsSync(QUEUE_PATH)) {
-    const empty: QueueState = { hymns: [] };
-    await writeJsonAtomic(QUEUE_PATH, empty);
-    return empty;
+  let raw: string | null = null;
+  let loadedFromR2 = false;
+
+  if (isR2Enabled()) {
+    raw = await r2GetText('queue.json');
+    if (raw !== null) {
+      loadedFromR2 = true;
+    }
   }
-  const raw = (await fs.readFile(QUEUE_PATH, 'utf8')).replace(/^\uFEFF/, '');
-  const parsed = JSON.parse(raw) as Partial<QueueState>;
+
+  if (raw === null) {
+    if (!fsSync.existsSync(QUEUE_PATH)) {
+      const empty: QueueState = { hymns: [] };
+      await writeJsonAtomic(QUEUE_PATH, empty);
+      if (isR2Enabled()) {
+        await r2PutText('queue.json', JSON.stringify(empty, null, 2));
+      }
+      return empty;
+    }
+    raw = await fs.readFile(QUEUE_PATH, 'utf8');
+  }
+
+  const parsed = JSON.parse(raw.replace(/^\uFEFF/, '')) as Partial<QueueState>;
   const hymns: HymnItem[] = Array.isArray(parsed.hymns) ? parsed.hymns : [];
   // Recover any interrupted in-flight jobs back to queued on startup
   let recovered = false;
@@ -86,8 +137,11 @@ export async function loadQueue(): Promise<QueueState> {
       recovered = true;
     }
   }
-  if (recovered) {
+  if (recovered || loadedFromR2 || (isR2Enabled() && !loadedFromR2)) {
     await writeJsonAtomic(QUEUE_PATH, { hymns });
+    if (isR2Enabled() && (recovered || !loadedFromR2)) {
+      await r2PutText('queue.json', JSON.stringify({ hymns }, null, 2));
+    }
   }
   return { hymns };
 }
@@ -95,6 +149,53 @@ export async function loadQueue(): Promise<QueueState> {
 let queueWriteChain: Promise<void> = Promise.resolve();
 
 export function saveQueue(state: QueueState): Promise<void> {
-  queueWriteChain = queueWriteChain.then(() => writeJsonAtomic(QUEUE_PATH, state));
+  queueWriteChain = queueWriteChain.then(async () => {
+    await writeJsonAtomic(QUEUE_PATH, state);
+    if (isR2Enabled()) {
+      await r2PutText('queue.json', JSON.stringify(state, null, 2));
+    }
+  });
   return queueWriteChain;
+}
+
+export async function persistAudioFile(
+  storedFile: string,
+  mimeType?: string
+): Promise<void> {
+  if (!isR2Enabled()) return;
+  const localPath = path.join(AUDIO_DIR, storedFile);
+  await r2PutFile(`audio/${storedFile}`, localPath, mimeType || 'audio/mpeg');
+}
+
+export async function ensureAudioFileLocal(storedFile: string): Promise<string | null> {
+  await ensureWorkspaceDirs();
+  const localPath = path.join(AUDIO_DIR, storedFile);
+  if (fsSync.existsSync(localPath)) {
+    return localPath;
+  }
+  if (!isR2Enabled()) {
+    return null;
+  }
+  const downloaded = await r2DownloadToFile(`audio/${storedFile}`, localPath);
+  return downloaded && fsSync.existsSync(localPath) ? localPath : null;
+}
+
+export async function deleteAudioFile(storedFile: string): Promise<void> {
+  const localPath = path.join(AUDIO_DIR, storedFile);
+  await fs.rm(localPath, { force: true }).catch(() => {});
+  if (isR2Enabled()) {
+    await r2DeleteObject(`audio/${storedFile}`).catch(() => {});
+  }
+}
+
+export async function saveExportFile(fileName: string, content: string): Promise<void> {
+  await ensureWorkspaceDirs();
+  await fs.writeFile(path.join(EXPORTS_DIR, fileName), content, 'utf8');
+  if (isR2Enabled()) {
+    await r2PutText(`exports/${fileName}`, content, 'text/plain; charset=utf-8').catch(
+      () => {
+        // Best-effort remote export backup
+      }
+    );
+  }
 }

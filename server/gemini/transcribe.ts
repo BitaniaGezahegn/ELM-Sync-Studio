@@ -5,6 +5,12 @@ import type { GoogleGenAI } from '@google/genai';
 import type { AsrWord, CachedAsrTranscript } from '../../shared/types.js';
 import { CACHE_DIR, ensureWorkspaceDirs } from '../store.js';
 import { computeFileSha256, inferAudioMimeType, readAudioDurationMs } from '../audioInfo.js';
+import {
+  isR2Enabled,
+  r2GetText,
+  r2ObjectExists,
+  r2PutText,
+} from '../storage/r2.js';
 import { getGenAIClient } from './client.js';
 import { defaultSleep, withRateLimitRetry, type RetryStatusUpdate } from './retry.js';
 
@@ -19,12 +25,35 @@ export function hasCachedAsr(sha256: string): boolean {
   return fsSync.existsSync(getAsrCachePath(sha256));
 }
 
+export async function hasCachedAsrAny(sha256: string): Promise<boolean> {
+  if (hasCachedAsr(sha256)) return true;
+  if (!isR2Enabled()) return false;
+  try {
+    return await r2ObjectExists(`cache/${sha256}.asr.json`);
+  } catch {
+    return false;
+  }
+}
+
 export async function readCachedAsr(sha256: string): Promise<CachedAsrTranscript | null> {
   const cachePath = getAsrCachePath(sha256);
-  if (!fsSync.existsSync(cachePath)) return null;
+  if (fsSync.existsSync(cachePath)) {
+    try {
+      const raw = await fs.readFile(cachePath, 'utf8');
+      return JSON.parse(raw) as CachedAsrTranscript;
+    } catch {
+      return null;
+    }
+  }
+
+  if (!isR2Enabled()) return null;
   try {
-    const raw = await fs.readFile(cachePath, 'utf8');
-    return JSON.parse(raw) as CachedAsrTranscript;
+    const remoteRaw = await r2GetText(`cache/${sha256}.asr.json`);
+    if (!remoteRaw) return null;
+    const parsed = JSON.parse(remoteRaw) as CachedAsrTranscript;
+    await ensureWorkspaceDirs();
+    await fs.writeFile(cachePath, remoteRaw, 'utf8').catch(() => {});
+    return parsed;
   } catch {
     return null;
   }
@@ -131,7 +160,10 @@ export async function uploadAudioAndWait(
   let checks = 0;
   while (current.state === 'PROCESSING' && checks < 30) {
     await defaultSleep(1500);
-    current = await ai.files.get({ name: uploaded.name });
+    current = await withRateLimitRetry(
+      () => ai.files.get({ name: uploaded.name! }),
+      { maxAttempts: 3, baseDelayMs: 2000 }
+    );
     checks += 1;
   }
 
@@ -224,7 +256,13 @@ export async function transcribeAudioWithCache(
     };
 
     const cachePath = getAsrCachePath(sha256);
-    await fs.writeFile(cachePath, JSON.stringify(transcript, null, 2), 'utf8');
+    const serialized = JSON.stringify(transcript, null, 2);
+    await fs.writeFile(cachePath, serialized, 'utf8');
+    if (isR2Enabled()) {
+      await r2PutText(`cache/${sha256}.asr.json`, serialized).catch(() => {
+        // Best-effort remote cache upload
+      });
+    }
     return { transcript, fromCache: false };
   } finally {
     if (uploaded.name) {

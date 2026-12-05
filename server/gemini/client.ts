@@ -8,6 +8,9 @@ export function getGenAIClient(): GoogleGenAI {
     cachedClient = new GoogleGenAI({
       apiKey: getGoogleApiKey(),
       apiVersion: 'v1beta',
+      httpOptions: {
+        timeout: 600_000,
+      },
     });
   }
   return cachedClient;

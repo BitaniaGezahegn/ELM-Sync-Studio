@@ -15,6 +15,10 @@ const MarkerRulesSchema = z.object({
 const ConfigSchema = z.object({
   markerRules: MarkerRulesSchema,
   alignerModel: z.enum(['gemini-3.8-flash', 'gemini-3.5-flash-lite']),
+  ocrModel: z
+    .enum(['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite'])
+    .optional()
+    .default('gemini-4-hydrogen'),
   thinkingLevel: z.enum(['low', 'medium']),
   maxWordsPerLine: z.number().int().min(1).max(12),
   pauseSplitThresholdMs: z.number().int().min(200).max(5000),

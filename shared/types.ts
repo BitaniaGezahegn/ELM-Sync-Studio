@@ -1,4 +1,5 @@
 export type AlignerModel = 'gemini-3.8-flash' | 'gemini-3.5-flash-lite';
+export type OcrModel = 'gemini-4-hydrogen' | 'gemini-3.8-flash' | 'gemini-3.7-flash' | 'gemini-3.5-flash-lite';
 export type ThinkingLevel = 'low' | 'medium';
 export type LineConfidence = 'high' | 'medium' | 'low';
 export type HymnStatus =
@@ -21,6 +22,7 @@ export interface MarkerRules {
 export interface AppConfig {
   markerRules: MarkerRules;
   alignerModel: AlignerModel;
+  ocrModel?: OcrModel;
   thinkingLevel: ThinkingLevel;
   maxWordsPerLine: number;
   pauseSplitThresholdMs: number;
@@ -80,6 +82,8 @@ export interface HymnItem {
   title: string;
   artist: string;
   includeMusicSymbols: boolean;
+  released?: boolean;
+  releasedAt?: string;
   audioFileName: string;
   audioStoredFile: string;
   audioMimeType: string;

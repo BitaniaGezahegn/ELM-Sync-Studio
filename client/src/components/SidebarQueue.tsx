@@ -5,6 +5,7 @@ import {
   Download,
   Loader2,
   Plus,
+  Rocket,
   Search,
   Settings,
   Sparkles,
@@ -21,7 +22,9 @@ interface SidebarQueueProps {
   onOpenAdd: () => void;
   onOpenSettings: () => void;
   onDelete: (id: string) => void;
-  onBulkExport: (scope: 'ready' | 'all_synced') => void;
+  onToggleReleased: (id: string, released: boolean) => void;
+  onMarkAllReadyReleased: (ids: string[]) => void;
+  onBulkExport: (scope: 'ready' | 'all_synced' | 'unreleased_ready') => void;
 }
 
 const STATUS_BADGE: Record<
@@ -75,10 +78,13 @@ export function SidebarQueue({
   onOpenAdd,
   onOpenSettings,
   onDelete,
+  onToggleReleased,
+  onMarkAllReadyReleased,
   onBulkExport,
 }: SidebarQueueProps) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'needs_review' | 'ready' | 'active'>('all');
+  const [releaseFilter, setReleaseFilter] = useState<'all' | 'unreleased' | 'released'>('all');
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -93,6 +99,8 @@ export function SidebarQueue({
       ) {
         return false;
       }
+      if (releaseFilter === 'released' && !h.released) return false;
+      if (releaseFilter === 'unreleased' && h.released) return false;
       if (!q) return true;
       return (
         h.title.toLowerCase().includes(q) ||
@@ -100,9 +108,13 @@ export function SidebarQueue({
         h.audioFileName.toLowerCase().includes(q)
       );
     });
-  }, [hymns, search, filter]);
+  }, [hymns, search, filter, releaseFilter]);
 
-  const readyCount = hymns.filter((h) => h.status === 'ready').length;
+  const readyHymns = hymns.filter((h) => h.status === 'ready');
+  const readyCount = readyHymns.length;
+  const releasedCount = hymns.filter((h) => Boolean(h.released)).length;
+  const unreleasedCount = hymns.length - releasedCount;
+  const unreleasedReadyIds = readyHymns.filter((h) => !h.released).map((h) => h.id);
   const syncedCount = hymns.filter(
     (h) => (h.status === 'ready' || h.status === 'needs_review') && h.lines.length > 0
   ).length;
@@ -165,35 +177,62 @@ export function SidebarQueue({
           />
         </div>
 
-        <div className="flex gap-1 text-[11px]">
-          {(
-            [
-              ['all', `All (${hymns.length})`],
-              ['needs_review', 'Review'],
-              ['ready', 'Ready'],
-              ['active', 'Queue'],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setFilter(key)}
-              className={`flex-1 py-1 rounded border transition ${
-                filter === key
-                  ? 'bg-amber-500/15 border-amber-500/50 text-amber-300 font-medium'
-                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="space-y-1.5">
+          <div className="flex gap-1 text-[11px]">
+            {(
+              [
+                ['all', `All (${hymns.length})`],
+                ['needs_review', 'Review'],
+                ['ready', 'Ready'],
+                ['active', 'Queue'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilter(key)}
+                className={`flex-1 py-1 rounded border transition ${
+                  filter === key
+                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-300 font-medium'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex gap-1 text-[11px]">
+            {(
+              [
+                ['all', 'All Releases'],
+                ['unreleased', `Unreleased (${unreleasedCount})`],
+                ['released', `Released (${releasedCount})`],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setReleaseFilter(key)}
+                className={`flex-1 py-1 rounded border transition ${
+                  releaseFilter === key
+                    ? key === 'released'
+                      ? 'bg-teal-500/15 border-teal-500/60 text-teal-300 font-medium'
+                      : 'bg-sky-500/15 border-sky-500/50 text-sky-200 font-medium'
+                    : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
         {filtered.length === 0 ? (
           <div className="text-center py-10 px-4 text-xs text-slate-500">
-            No hymns yet. Click <span className="text-amber-300">Add Hymn</span> to start.
+            No matching hymns.
           </div>
         ) : (
           filtered.map((h) => {
@@ -218,33 +257,69 @@ export function SidebarQueue({
                       {h.artist || <span className="italic text-slate-500">No Zemari</span>}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (window.confirm(`Delete "${h.title}" from workspace?`)) {
-                        onDelete(h.id);
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleReleased(h.id, !h.released);
+                      }}
+                      title={
+                        h.released
+                          ? 'Marked Released — click to unmark'
+                          : 'Mark as Released'
                       }
-                    }}
-                    title="Delete hymn"
-                    className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-rose-950/70 text-slate-500 hover:text-rose-300 transition"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                      className={`p-1 rounded transition ${
+                        h.released
+                          ? 'text-teal-300 bg-teal-950/70 hover:bg-teal-900/70'
+                          : 'opacity-0 group-hover:opacity-100 text-slate-500 hover:text-teal-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <Rocket className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (window.confirm(`Delete "${h.title}" from workspace?`)) {
+                          onDelete(h.id);
+                        }
+                      }}
+                      title="Delete hymn"
+                      className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-rose-950/70 text-slate-500 hover:text-rose-300 transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="mt-2 flex items-center justify-between gap-1.5 text-[11px]">
-                  <span
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${badge.className}`}
-                  >
-                    {badge.icon === 'spin' && <Loader2 className="w-3 h-3 animate-spin" />}
-                    {badge.icon === 'clock' && <Clock className="w-3 h-3" />}
-                    {badge.icon === 'warn' && <AlertCircle className="w-3 h-3" />}
-                    {badge.icon === 'ok' && <CheckCircle2 className="w-3 h-3" />}
-                    {badge.icon === 'err' && <AlertCircle className="w-3 h-3" />}
-                    {badge.label}
-                  </span>
-                  <div className="flex items-center gap-1.5 text-slate-400">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <span
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${badge.className}`}
+                    >
+                      {badge.icon === 'spin' && <Loader2 className="w-3 h-3 animate-spin" />}
+                      {badge.icon === 'clock' && <Clock className="w-3 h-3" />}
+                      {badge.icon === 'warn' && <AlertCircle className="w-3 h-3" />}
+                      {badge.icon === 'ok' && <CheckCircle2 className="w-3 h-3" />}
+                      {badge.icon === 'err' && <AlertCircle className="w-3 h-3" />}
+                      {badge.label}
+                    </span>
+                    {h.released && (
+                      <span
+                        title={
+                          h.releasedAt
+                            ? `Released on ${new Date(h.releasedAt).toLocaleString()}`
+                            : 'Released'
+                        }
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border bg-teal-950/80 text-teal-300 border-teal-700/70"
+                      >
+                        <Rocket className="w-2.5 h-2.5" />
+                        Released
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-slate-400 shrink-0">
                     {h.asrCached && (
                       <span
                         title="ASR transcript cached locally (0 transcription API calls on re-align)"
@@ -264,6 +339,16 @@ export function SidebarQueue({
       </div>
 
       <div className="p-3 border-t border-slate-800 bg-slate-900/90 space-y-1.5">
+        {unreleasedReadyIds.length > 0 && unreleasedReadyIds.length < readyCount && (
+          <button
+            type="button"
+            onClick={() => onBulkExport('unreleased_ready')}
+            className="w-full py-1.5 px-2.5 rounded-md border border-teal-700/70 bg-teal-950/50 hover:bg-teal-900/60 text-xs text-teal-200 flex items-center justify-center gap-1.5 transition"
+          >
+            <Download className="w-3.5 h-3.5 text-teal-300" />
+            Export Unreleased Ready ({unreleasedReadyIds.length})
+          </button>
+        )}
         <button
           type="button"
           disabled={readyCount === 0}
@@ -273,6 +358,16 @@ export function SidebarQueue({
           <Download className="w-3.5 h-3.5 text-emerald-400" />
           Export Ready ZIP ({readyCount})
         </button>
+        {unreleasedReadyIds.length > 0 && (
+          <button
+            type="button"
+            onClick={() => onMarkAllReadyReleased(unreleasedReadyIds)}
+            className="w-full py-1 px-2 rounded text-[11px] text-teal-300/90 hover:text-teal-200 hover:bg-teal-950/40 inline-flex items-center justify-center gap-1 transition"
+          >
+            <Rocket className="w-3 h-3" />
+            Mark {unreleasedReadyIds.length} Ready as Released
+          </button>
+        )}
         {syncedCount > readyCount && (
           <button
             type="button"

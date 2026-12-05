@@ -8,6 +8,7 @@ import type {
 } from '../../shared/types.js';
 import {
   bulkExportZip,
+  bulkSetReleased,
   deleteHymn,
   fetchConfig,
   fetchHymns,
@@ -78,6 +79,15 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  // Keep stateless hosts (like Render Free) awake while a hymn job is actively running
+  useEffect(() => {
+    if (runtime.stage === 'idle') return;
+    const id = setInterval(() => {
+      void fetch('/api/health').catch(() => {});
+    }, 4 * 60 * 1000);
+    return () => clearInterval(id);
+  }, [runtime.stage]);
+
   const selectedHymn = hymns.find((h) => h.id === selectedId) ?? null;
 
   const handleAddSubmit = async (payload: {
@@ -86,6 +96,7 @@ export default function App() {
     artist: string;
     rawLyrics: string;
     includeMusicSymbols: boolean;
+    released: boolean;
   }) => {
     const created = await uploadHymn(payload);
     setSelectedId(created.id);
@@ -98,6 +109,7 @@ export default function App() {
       title: string;
       artist: string;
       includeMusicSymbols: boolean;
+      released: boolean;
       rawLyrics: string;
       lines: SyncedLine[];
       globalOffsetMs: number;
@@ -106,6 +118,19 @@ export default function App() {
   ) => {
     const updated = await patchHymn(id, patch);
     setHymns((prev) => prev.map((h) => (h.id === id ? updated : h)));
+  };
+
+  const handleSaveConfig = async (nextCfg: AppConfig) => {
+    const saved = await saveAppConfig(nextCfg);
+    setConfig(saved);
+    setToast('Settings saved');
+  };
+
+  const handleMarkAllReadyReleased = async (ids: string[]) => {
+    const updated = await bulkSetReleased(ids, true);
+    const byId = new Map(updated.map((h) => [h.id, h]));
+    setHymns((prev) => prev.map((h) => byId.get(h.id) ?? h));
+    setToast(`Marked ${updated.length} mezmur(s) as Released`);
   };
 
   const handleRealign = async (id: string, mode: 'asr' | 'audio_direct') => {
@@ -128,7 +153,9 @@ export default function App() {
     });
   };
 
-  const handleBulkExport = async (scope: 'ready' | 'all_synced') => {
+  const handleBulkExport = async (
+    scope: 'ready' | 'all_synced' | 'unreleased_ready'
+  ) => {
     try {
       const blob = await bulkExportZip(scope);
       const url = URL.createObjectURL(blob);
@@ -153,15 +180,20 @@ export default function App() {
         onOpenAdd={() => setAddOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onDelete={(id) => void handleDelete(id)}
+        onToggleReleased={(id, released) => void handlePatch(id, { released })}
+        onMarkAllReadyReleased={(ids) => void handleMarkAllReadyReleased(ids)}
         onBulkExport={(scope) => void handleBulkExport(scope)}
       />
 
       {selectedHymn ? (
         <SyncStudio
           hymn={selectedHymn}
+          config={config}
           maxWordsPerLine={config?.maxWordsPerLine ?? 6}
           onPatch={handlePatch}
+          onSaveConfig={handleSaveConfig}
           onRealign={handleRealign}
+          onNotify={setToast}
         />
       ) : (
         <main className="flex-1 flex flex-col items-center justify-center p-8 text-center">
@@ -192,6 +224,8 @@ export default function App() {
           open={addOpen}
           defaultIncludeMusicSymbols={config.includeMusicSymbolsDefault}
           markerRules={config.markerRules}
+          config={config}
+          onSaveConfig={handleSaveConfig}
           onClose={() => setAddOpen(false)}
           onSubmit={handleAddSubmit}
         />
@@ -201,11 +235,7 @@ export default function App() {
         open={settingsOpen}
         config={config}
         onClose={() => setSettingsOpen(false)}
-        onSave={async (nextCfg) => {
-          const saved = await saveAppConfig(nextCfg);
-          setConfig(saved);
-          setToast('Settings saved');
-        }}
+        onSave={handleSaveConfig}
       />
 
       {toast && (

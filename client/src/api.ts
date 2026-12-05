@@ -57,6 +57,7 @@ export async function uploadHymn(params: {
   artist: string;
   rawLyrics: string;
   includeMusicSymbols: boolean;
+  released?: boolean;
 }): Promise<HymnItem> {
   const form = new FormData();
   form.append('audio', params.audioFile);
@@ -64,6 +65,9 @@ export async function uploadHymn(params: {
   form.append('artist', params.artist);
   form.append('rawLyrics', params.rawLyrics);
   form.append('includeMusicSymbols', String(params.includeMusicSymbols));
+  if (params.released !== undefined) {
+    form.append('released', String(params.released));
+  }
 
   const res = await fetch('/api/hymns', {
     method: 'POST',
@@ -82,6 +86,7 @@ export async function patchHymn(
     title: string;
     artist: string;
     includeMusicSymbols: boolean;
+    released: boolean;
     rawLyrics: string;
     lines: SyncedLine[];
     globalOffsetMs: number;
@@ -95,6 +100,41 @@ export async function patchHymn(
   });
   if (!res.ok) throw new Error('Failed to update hymn');
   return res.json();
+}
+
+export async function extractLyricsFromImagesApi(images: File[]): Promise<{
+  title?: string;
+  artist?: string;
+  lyrics: string;
+  modelUsed?: string;
+}> {
+  const form = new FormData();
+  for (const img of images) {
+    form.append('images', img);
+  }
+  const res = await fetch('/api/hymns/ocr-lyrics', {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || 'Image lyric extraction failed');
+  }
+  return res.json();
+}
+
+export async function bulkSetReleased(
+  ids: string[],
+  released: boolean
+): Promise<HymnItem[]> {
+  const res = await fetch('/api/hymns/bulk-release', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids, released }),
+  });
+  if (!res.ok) throw new Error('Failed to update release status');
+  const data = (await res.json()) as { updated: HymnItem[] };
+  return data.updated;
 }
 
 export async function realignHymn(
@@ -115,7 +155,9 @@ export async function deleteHymn(id: string): Promise<void> {
   if (!res.ok) throw new Error('Failed to delete hymn');
 }
 
-export async function bulkExportZip(scope: 'ready' | 'all_synced'): Promise<Blob> {
+export async function bulkExportZip(
+  scope: 'ready' | 'all_synced' | 'unreleased_ready'
+): Promise<Blob> {
   const res = await fetch('/api/hymns/export-all', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -7,6 +7,7 @@ import { QueueManager } from './queue/worker.js';
 import { createConfigRouter } from './routes/config.js';
 import { createEventsRouter } from './routes/events.js';
 import { createHymnsRouter } from './routes/hymns.js';
+import { isR2Enabled } from './storage/r2.js';
 import { ensureWorkspaceDirs } from './store.js';
 
 loadEnv();
@@ -25,6 +26,7 @@ export async function createApp() {
       service: 'elm-mezmur-sync-studio',
       node: process.version,
       hasApiKey: Boolean(process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY),
+      storage: isR2Enabled() ? 'r2' : 'local',
     });
   });
 
@@ -49,10 +51,11 @@ const isDirectRun =
 
 if (isDirectRun) {
   const port = Number(process.env.PORT ?? 3001);
+  const host = process.env.HOST ?? '0.0.0.0';
   createApp()
     .then(({ app }) => {
-      app.listen(port, () => {
-        console.log(`ELM Mezmur Sync Studio API listening on http://localhost:${port}`);
+      app.listen(port, host, () => {
+        console.log(`ELM Mezmur Sync Studio API listening on http://${host}:${port}`);
       });
     })
     .catch((err) => {

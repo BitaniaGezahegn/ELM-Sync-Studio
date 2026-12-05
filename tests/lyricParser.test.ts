@@ -2,7 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from '../server/store.js';
-import { parseRawLyrics } from '../shared/lyricParser.js';
+import {
+  cleanLyricsWithRules,
+  collapseRepeatedChorusStanzas,
+  compileSimplePattern,
+  describePatternHuman,
+  parseRawLyrics,
+  toggleChorusMarkerAtPosition,
+} from '../shared/lyricParser.js';
 
 describe('Deterministic Amharic lyric pre-parser', () => {
   it('parses explicit ❴አዝ❵ chorus definition and አዝ===== placeholders', () => {
@@ -66,5 +73,42 @@ describe('Deterministic Amharic lyric pre-parser', () => {
     expect(parsed.strippedLines).toEqual(['@MyMezmurChannel', '=====']);
     expect(parsed.chorusStanza).toEqual(['ሰላም ነው', 'ፍቅር ነው']);
     expect(parsed.sequence.some((item) => item.type === 'chorus_ref')).toBe(true);
+  });
+
+  it('compiles simple plain-text rules without regex and supports 1-click chorus helpers', () => {
+    const repeatPat = compileSimplePattern('ድገም', 'word_with_symbols');
+    const stripPat = compileSimplePattern('t.me/promo', 'contains');
+    expect(describePatternHuman(repeatPat)).toEqual({
+      label: 'Repeat word: "ድገም" (+ optional ===)',
+      isCustomRegex: false,
+    });
+    expect(describePatternHuman(stripPat)).toEqual({
+      label: 'Contains: "t.me/promo"',
+      isCustomRegex: false,
+    });
+
+    const rules = {
+      ...DEFAULT_CONFIG.markerRules,
+      chorusRepeatPatterns: [...DEFAULT_CONFIG.markerRules.chorusRepeatPatterns, repeatPat],
+      stripPatterns: [...DEFAULT_CONFIG.markerRules.stripPatterns, stripPat],
+    };
+
+    const noisy = `@ChannelName\nt.me/promo/123\nመዝሙር   አንድ\nመዝሙር ሁለት\n\n\nስንኝ አንድ\n\nመዝሙር አንድ\nመዝሙር ሁለት`;
+    const cleaned = cleanLyricsWithRules(noisy, rules);
+    expect(cleaned.removedLines).toEqual(['@ChannelName', 't.me/promo/123']);
+    expect(cleaned.cleaned).toBe('መዝሙር አንድ\nመዝሙር ሁለት\n\nስንኝ አንድ\n\nመዝሙር አንድ\nመዝሙር ሁለት');
+
+    const tagged = toggleChorusMarkerAtPosition(
+      cleaned.cleaned,
+      0,
+      '❴አዝ❵',
+      rules.chorusDefinitionMarkers
+    );
+    expect(tagged.added).toBe(true);
+    expect(tagged.text).toContain('መዝሙር ሁለት ❴አዝ❵');
+
+    const collapsed = collapseRepeatedChorusStanzas(tagged.text, rules, 'አዝ=====');
+    expect(collapsed.replacedCount).toBe(1);
+    expect(collapsed.text).toContain('አዝ=====');
   });
 });

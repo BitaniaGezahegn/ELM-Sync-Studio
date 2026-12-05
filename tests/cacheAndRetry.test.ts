@@ -2,7 +2,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { withRateLimitRetry } from '../server/gemini/retry.js';
+import {
+  formatErrorMessage,
+  isRetryableError,
+  withRateLimitRetry,
+} from '../server/gemini/retry.js';
 import { getAsrCachePath, transcribeAudioWithCache } from '../server/gemini/transcribe.js';
 
 describe('ASR disk caching and rate-limit retry', () => {
@@ -119,5 +123,45 @@ describe('ASR disk caching and rate-limit retry', () => {
     expect(sleepCalls).toHaveLength(2);
     expect(sleepCalls[1]).toBeGreaterThan(sleepCalls[0]);
     expect(resumedAttempts).toEqual([2, 3]);
+  });
+
+  it('retries TypeError fetch failed with nested cause and formats cause details', async () => {
+    const cause = Object.assign(new Error('Headers Timeout Error'), {
+      code: 'UND_ERR_HEADERS_TIMEOUT',
+    });
+    const fetchErr = new TypeError('fetch failed', { cause });
+
+    expect(isRetryableError(fetchErr)).toBe(true);
+    expect(formatErrorMessage(fetchErr)).toBe(
+      'fetch failed (UND_ERR_HEADERS_TIMEOUT: Headers Timeout Error)'
+    );
+
+    const reasons: string[] = [];
+    let attempts = 0;
+    const result = await withRateLimitRetry(
+      async () => {
+        attempts += 1;
+        if (attempts < 3) {
+          throw fetchErr;
+        }
+        return 'recovered';
+      },
+      {
+        baseDelayMs: 10,
+        maxAttempts: 4,
+        sleep: async () => {},
+        onRetry: (u) => reasons.push(u.reason),
+      }
+    );
+
+    expect(result).toBe('recovered');
+    expect(attempts).toBe(3);
+    expect(reasons).toEqual([
+      'Network error (UND_ERR_HEADERS_TIMEOUT)',
+      'Network error (UND_ERR_HEADERS_TIMEOUT)',
+    ]);
+
+    const badReq = Object.assign(new Error('Invalid argument'), { status: 400 });
+    expect(isRetryableError(badReq)).toBe(false);
   });
 });

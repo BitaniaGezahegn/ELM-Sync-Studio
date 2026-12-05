@@ -107,11 +107,37 @@ function buildAlignmentPrompt(params: {
   compactAsr?: string;
 }): string {
   const durationSec = (params.audioDurationMs / 1000).toFixed(2);
-  const structuredLyrics = formatParsedLyricsForPrompt(params.parsedLyrics);
+  const hasCanonicalLyrics = params.parsedLyrics.sequence.length > 0;
 
   const sourceSection = params.compactAsr
     ? `COMPACT ASR WORD TIMELINE ([sec] word, [HOLD Xs] = sustained note/breath, [GAP Xs] = silence):\n${params.compactAsr}`
     : `AUDIO FILE ATTACHED DIRECTLY. Listen carefully across the entire ${durationSec}s track to locate every sung occurrence and exact startSec.`;
+
+  if (!hasCanonicalLyrics) {
+    return `You are transcribing and synchronizing an Ethiopian Orthodox Tewahedo mezmur for an ELM lyrics player.
+No written lyric sheet was provided, so you must produce clean, accurate Amharic/Ge'ez lines from the ${params.compactAsr ? 'ASR timeline' : 'audio'}.
+
+TOTAL AUDIO DURATION: ${durationSec} seconds.
+
+${sourceSection}
+
+STRICT AUTO-TRANSCRIBE & PACING RULES:
+1. FULL COVERAGE & NATURAL AMHARIC/GE'EZ TEXT:
+   - Cover the ENTIRE audio recording from start to finish (do not stop early before ${durationSec}s).
+   - Emit a SEPARATE timestamped line for EVERY sung phrase or repetition actually heard.
+   - Clean up obvious ASR spacing splits or garbled punctuation into natural, readable Amharic/Ge'ez words.
+   - If you recognize a recurring chorus/refrain sung multiple times, set isChorus=true on those chorus lines.
+2. PACING-AWARE LINE SPLITTING (1 to ${params.maxWordsPerLine} words per line, ~2–4s rhythm):
+   - Every output line MUST contain 1 to ${params.maxWordsPerLine} words. Never break a single word in half.
+   - Split at [HOLD ...], [GAP ...], and natural poetic phrase boundaries into balanced 1–4 word lines (~2–4 seconds each).
+3. TIMESTAMPS & CONFIDENCE:
+   - startSec must match the exact moment the first word of that line begins to be sung, strictly monotonic across lines and within [0, ${durationSec}].
+   - Use confidence="medium" for standard ASR-derived lines (no canonical sheet), "high" only when completely clear, and "low" when indistinct.
+
+Return strict JSON matching the schema.`;
+  }
+
+  const structuredLyrics = formatParsedLyricsForPrompt(params.parsedLyrics);
 
   return `You are synchronizing an Ethiopian Orthodox Tewahedo mezmur for an ELM lyrics player.
 

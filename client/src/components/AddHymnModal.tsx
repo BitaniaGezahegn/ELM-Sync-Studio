@@ -1,12 +1,14 @@
-import { FileAudio, FileText, Upload, X } from 'lucide-react';
+import { FileAudio, Rocket, Sparkles, Upload, X } from 'lucide-react';
 import { useEffect, useState, type DragEvent } from 'react';
-import type { MarkerRules, ParsedLyrics } from '../../../shared/types.js';
-import { testParseLyrics } from '../api.js';
+import type { AppConfig, MarkerRules } from '../../../shared/types.js';
+import { LyricsEditorPanel } from './LyricsEditorPanel.js';
 
 interface AddHymnModalProps {
   open: boolean;
   defaultIncludeMusicSymbols: boolean;
   markerRules: MarkerRules;
+  config: AppConfig;
+  onSaveConfig: (nextConfig: AppConfig) => Promise<void>;
   onClose: () => void;
   onSubmit: (payload: {
     audioFile: File;
@@ -14,6 +16,7 @@ interface AddHymnModalProps {
     artist: string;
     rawLyrics: string;
     includeMusicSymbols: boolean;
+    released: boolean;
   }) => Promise<void>;
 }
 
@@ -33,6 +36,8 @@ export function AddHymnModal({
   open,
   defaultIncludeMusicSymbols,
   markerRules,
+  config,
+  onSaveConfig,
   onClose,
   onSubmit,
 }: AddHymnModalProps) {
@@ -43,36 +48,24 @@ export function AddHymnModal({
   const [includeMusicSymbols, setIncludeMusicSymbols] = useState(
     defaultIncludeMusicSymbols
   );
-  const [parsedPreview, setParsedPreview] = useState<ParsedLyrics | null>(null);
+  const [released, setReleased] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [ocrTitleSuggestion, setOcrTitleSuggestion] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setIncludeMusicSymbols(defaultIncludeMusicSymbols);
   }, [open, defaultIncludeMusicSymbols]);
 
-  useEffect(() => {
-    if (!rawLyrics.trim()) {
-      setParsedPreview(null);
-      return;
-    }
-    const timer = setTimeout(() => {
-      void testParseLyrics(rawLyrics, markerRules)
-        .then(setParsedPreview)
-        .catch(() => {});
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [rawLyrics, markerRules]);
-
   if (!open) return null;
 
   const handleSelectAudio = (file: File) => {
     setAudioFile(file);
     const parsed = splitTitleArtist(file.name);
-    setTitle(parsed.title);
-    setArtist(parsed.artist);
+    if (!title.trim()) setTitle(parsed.title);
+    if (!artist.trim()) setArtist(parsed.artist);
     setError(null);
   };
 
@@ -83,19 +76,10 @@ export function AddHymnModal({
     if (file) handleSelectAudio(file);
   };
 
-  const handleLyricFile = async (file: File) => {
-    const text = await file.text();
-    setRawLyrics(text);
-  };
-
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!audioFile) {
       setError('Please select an audio file.');
-      return;
-    }
-    if (!rawLyrics.trim()) {
-      setError('Please paste or upload the Amharic/Ge\'ez lyric sheet.');
       return;
     }
     setSubmitting(true);
@@ -107,12 +91,14 @@ export function AddHymnModal({
         artist: artist.trim(),
         rawLyrics,
         includeMusicSymbols,
+        released,
       });
       setAudioFile(null);
       setTitle('');
       setArtist('');
       setRawLyrics('');
-      setParsedPreview(null);
+      setReleased(false);
+      setOcrTitleSuggestion(null);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed');
@@ -121,14 +107,9 @@ export function AddHymnModal({
     }
   };
 
-  const chorusPreviewCount =
-    parsedPreview?.sequence.filter((s) => s.type === 'chorus_ref').length ?? 0;
-  const verseCount =
-    parsedPreview?.sequence.filter((s) => s.type === 'verse').length ?? 0;
-
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-slate-900 border border-slate-700 rounded-xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+      <div className="bg-slate-900 border border-slate-700 rounded-xl w-full max-w-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
           <h2 className="text-base font-semibold text-slate-100">
             Add Mezmur to Sync Queue
@@ -150,7 +131,7 @@ export function AddHymnModal({
             }}
             onDragLeave={() => setDragActive(false)}
             onDrop={handleDrop}
-            className={`block border-2 border-dashed rounded-xl p-5 text-center cursor-pointer transition ${
+            className={`block border-2 border-dashed rounded-xl p-4 text-center cursor-pointer transition ${
               dragActive
                 ? 'border-amber-400 bg-amber-500/10'
                 : 'border-slate-700 hover:border-slate-500 bg-slate-950/60'
@@ -213,16 +194,32 @@ export function AddHymnModal({
             </div>
           </div>
 
-          <div className="flex items-center justify-between text-xs">
-            <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeMusicSymbols}
-                onChange={(e) => setIncludeMusicSymbols(e.target.checked)}
-                className="rounded border-slate-600 accent-amber-500"
-              />
-              Wrap ELM header with ♪ symbols
-            </label>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeMusicSymbols}
+                  onChange={(e) => setIncludeMusicSymbols(e.target.checked)}
+                  className="rounded border-slate-600 accent-amber-500"
+                />
+                Wrap ELM header with ♪ symbols
+              </label>
+
+              <button
+                type="button"
+                onClick={() => setReleased((v) => !v)}
+                className={`px-2.5 py-1 rounded-md border inline-flex items-center gap-1.5 transition ${
+                  released
+                    ? 'bg-teal-950/70 border-teal-600/80 text-teal-200'
+                    : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Rocket className="w-3.5 h-3.5" />
+                {released ? 'Marked Released' : 'Not Released'}
+              </button>
+            </div>
+
             <code className="text-amber-300/90 bg-slate-950 px-2 py-1 rounded border border-slate-800 truncate max-w-xs">
               [00:00.00]
               {includeMusicSymbols ? '♪ ' : ''}
@@ -232,51 +229,54 @@ export function AddHymnModal({
             </code>
           </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="text-xs text-slate-400">
-                Raw Telegram Amharic / Ge&apos;ez Lyrics
-              </label>
-              <label className="inline-flex items-center gap-1 text-xs text-amber-300 hover:text-amber-200 cursor-pointer">
-                <FileText className="w-3.5 h-3.5" />
-                Load .txt file
-                <input
-                  type="file"
-                  accept=".txt,text/plain"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void handleLyricFile(f);
-                  }}
-                />
-              </label>
+          <LyricsEditorPanel
+            rawLyrics={rawLyrics}
+            onChange={setRawLyrics}
+            markerRules={markerRules}
+            config={config}
+            onSaveConfig={onSaveConfig}
+            onExtractedMetadata={(meta) => {
+              if (meta.artist && !artist.trim()) {
+                setArtist(meta.artist);
+              }
+              if (meta.title) {
+                if (!title.trim()) {
+                  setTitle(meta.title);
+                } else if (meta.title !== title.trim()) {
+                  setOcrTitleSuggestion(meta.title);
+                }
+              }
+            }}
+            rows={8}
+          />
+
+          {ocrTitleSuggestion && ocrTitleSuggestion !== title.trim() && (
+            <div className="flex items-center justify-between gap-2 text-xs rounded-lg border border-sky-800/70 bg-sky-950/30 px-3 py-1.5 text-sky-200">
+              <span>
+                Image title detected: <strong>{ocrTitleSuggestion}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setTitle(ocrTitleSuggestion);
+                  setOcrTitleSuggestion(null);
+                }}
+                className="px-2 py-0.5 rounded bg-sky-600/80 hover:bg-sky-500 text-white text-[11px] font-medium"
+              >
+                Use Title
+              </button>
             </div>
-            <textarea
-              rows={8}
-              value={rawLyrics}
-              onChange={(e) => setRawLyrics(e.target.value)}
-              placeholder="Paste raw Telegram lyrics here (including ❴አዝ❵, አዝ=====, etc.)…"
-              className="w-full px-3 py-2 text-sm rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-amber-500 leading-relaxed"
-            />
-            {parsedPreview && (
-              <div className="mt-1.5 text-[11px] text-slate-400 flex flex-wrap gap-3">
-                <span>
-                  Chorus:{' '}
-                  <strong className="text-emerald-300">
-                    {parsedPreview.chorusStanza
-                      ? `${parsedPreview.chorusStanza.length} lines (${parsedPreview.chorusInferred ? 'inferred stanza 1' : 'explicit marker'})`
-                      : 'none'}
-                  </strong>
-                </span>
-                <span>
-                  Stanzas: <strong className="text-slate-200">{verseCount}</strong>
-                </span>
-                <span>
-                  አዝ placeholders: <strong className="text-amber-300">{chorusPreviewCount}</strong>
-                </span>
-              </div>
-            )}
-          </div>
+          )}
+
+          {!rawLyrics.trim() && (
+            <div className="flex items-center gap-2 text-xs rounded-lg border border-amber-700/50 bg-amber-950/30 px-3 py-2 text-amber-200/90">
+              <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                <strong>No-Lyrics Mode:</strong> You can queue without text—Gemini will
+                auto-transcribe and segment lines directly from the audio.
+              </span>
+            </div>
+          )}
 
           {error && (
             <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-800 rounded-lg px-3 py-2">
@@ -297,7 +297,11 @@ export function AddHymnModal({
               disabled={submitting}
               className="px-5 py-2 text-sm font-semibold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-50"
             >
-              {submitting ? 'Uploading…' : 'Queue for Sync'}
+              {submitting
+                ? 'Uploading…'
+                : rawLyrics.trim()
+                  ? 'Queue for Sync'
+                  : 'Queue Auto-Transcribe'}
             </button>
           </div>
         </form>

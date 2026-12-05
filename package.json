@@ -16,6 +16,7 @@
     "benchmark": "tsx server/scripts/benchmark.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1185.0",
     "@google/genai": "^3.6.1",
     "archiver": "^7.0.1",
     "dotenv": "^16.4.7",
