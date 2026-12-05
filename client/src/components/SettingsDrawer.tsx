@@ -151,13 +151,13 @@ export function SettingsDrawer({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-6">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-6">
           {/* AI & Rate-Limit Settings */}
           <section className="space-y-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
               Gemini Models &amp; Queue Pacing
             </h3>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs text-slate-400 mb-1">
                   Alignment Model
@@ -260,7 +260,7 @@ export function SettingsDrawer({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
               <div>
                 <label className="block text-xs text-slate-400 mb-1">
                   Optional Interlude / Channel Tag

@@ -10,6 +10,7 @@ import {
   Settings,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { HymnItem, HymnStatus, QueueRuntimeStatus } from '../../../shared/types.js';
@@ -21,6 +22,7 @@ interface SidebarQueueProps {
   onSelect: (id: string) => void;
   onOpenAdd: () => void;
   onOpenSettings: () => void;
+  onCloseMobile?: () => void;
   onDelete: (id: string) => void;
   onToggleReleased: (id: string, released: boolean) => void;
   onMarkAllReadyReleased: (ids: string[]) => void;
@@ -77,6 +79,7 @@ export function SidebarQueue({
   onSelect,
   onOpenAdd,
   onOpenSettings,
+  onCloseMobile,
   onDelete,
   onToggleReleased,
   onMarkAllReadyReleased,
@@ -120,7 +123,7 @@ export function SidebarQueue({
   ).length;
 
   return (
-    <aside className="w-80 shrink-0 border-r border-slate-800 bg-slate-900/70 flex flex-col h-full">
+    <aside className="w-full lg:w-80 shrink-0 border-r border-slate-800 bg-slate-900/95 lg:bg-slate-900/70 flex flex-col h-full">
       <div className="p-4 border-b border-slate-800 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -138,14 +141,26 @@ export function SidebarQueue({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            title="Settings & Marker Rules"
-            className="p-2 rounded-lg border border-slate-700/80 bg-slate-800/60 hover:bg-slate-800 text-slate-300 hover:text-amber-300 transition"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title="Settings & Marker Rules"
+              className="p-2 rounded-lg border border-slate-700/80 bg-slate-800/60 hover:bg-slate-800 text-slate-300 hover:text-amber-300 transition"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+            {onCloseMobile && (
+              <button
+                type="button"
+                onClick={onCloseMobile}
+                title="Close queue"
+                className="lg:hidden p-2 rounded-lg border border-slate-700/80 bg-slate-800/60 hover:bg-slate-800 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
         <button
@@ -272,7 +287,7 @@ export function SidebarQueue({
                       className={`p-1 rounded transition ${
                         h.released
                           ? 'text-teal-300 bg-teal-950/70 hover:bg-teal-900/70'
-                          : 'opacity-0 group-hover:opacity-100 text-slate-500 hover:text-teal-300 hover:bg-slate-800'
+                          : 'opacity-100 lg:opacity-0 lg:group-hover:opacity-100 text-slate-500 hover:text-teal-300 hover:bg-slate-800'
                       }`}
                     >
                       <Rocket className="w-3.5 h-3.5" />
@@ -286,7 +301,7 @@ export function SidebarQueue({
                         }
                       }}
                       title="Delete hymn"
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-rose-950/70 text-slate-500 hover:text-rose-300 transition"
+                      className="opacity-100 lg:opacity-0 lg:group-hover:opacity-100 p-1 rounded hover:bg-rose-950/70 text-slate-500 hover:text-rose-300 transition"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

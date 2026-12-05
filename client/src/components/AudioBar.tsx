@@ -38,14 +38,14 @@ export function AudioBar({
   const safeDuration = Math.max(durationMs, 1);
   const progressPct = Math.min(100, Math.max(0, (currentTimeMs / safeDuration) * 100));
 
-  const handleScrubClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+  const handleScrubAtClientX = (el: HTMLDivElement, clientX: number) => {
+    const rect = el.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
     onSeekMs(Math.round(ratio * safeDuration));
   };
 
   return (
-    <div className="bg-slate-900/90 border-b border-slate-800 px-5 py-3 space-y-2.5">
+    <div className="bg-slate-900/90 border-b border-slate-800 px-3 sm:px-5 py-2.5 sm:py-3 space-y-2">
       <audio
         ref={audioRef}
         src={audioUrl}
@@ -64,16 +64,24 @@ export function AudioBar({
         onEnded={() => onPlayStateChange(false)}
       />
 
-      {/* Lightweight clickable scrub bar with lyric-timestamp tick marks */}
+      {/* Lightweight clickable / touch-scrubbable bar with lyric-timestamp tick marks */}
       <div
-        onClick={handleScrubClick}
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          handleScrubAtClientX(e.currentTarget, e.clientX);
+        }}
+        onPointerMove={(e) => {
+          if (e.buttons > 0) {
+            handleScrubAtClientX(e.currentTarget, e.clientX);
+          }
+        }}
         role="slider"
         aria-label="Audio timeline"
         aria-valuemin={0}
         aria-valuemax={safeDuration}
         aria-valuenow={currentTimeMs}
         tabIndex={0}
-        className="relative h-7 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer overflow-hidden select-none"
+        className="relative h-9 sm:h-7 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer overflow-hidden select-none touch-none"
       >
         <div
           className="absolute inset-y-0 left-0 bg-amber-500/20 border-r-2 border-amber-400 transition-[width] duration-75"
@@ -103,7 +111,7 @@ export function AudioBar({
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <button
             type="button"

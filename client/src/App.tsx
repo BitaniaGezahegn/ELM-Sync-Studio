@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react';
+import { Menu, Plus, Settings } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type {
   AppConfig,
@@ -35,6 +35,7 @@ export default function App() {
   });
   const [addOpen, setAddOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mobileQueueOpen, setMobileQueueOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -170,20 +171,105 @@ export default function App() {
     }
   };
 
+  const activeQueueCount = hymns.filter(
+    (h) => h.status === 'queued' || h.status === 'transcribing' || h.status === 'aligning'
+  ).length;
+
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-slate-950 text-slate-100">
-      <SidebarQueue
-        hymns={hymns}
-        selectedId={selectedId}
-        runtime={runtime}
-        onSelect={setSelectedId}
-        onOpenAdd={() => setAddOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onDelete={(id) => void handleDelete(id)}
-        onToggleReleased={(id, released) => void handlePatch(id, { released })}
-        onMarkAllReadyReleased={(ids) => void handleMarkAllReadyReleased(ids)}
-        onBulkExport={(scope) => void handleBulkExport(scope)}
-      />
+    <div className="h-[100dvh] w-full overflow-hidden flex flex-col lg:flex-row bg-slate-950 text-slate-100">
+      {/* Mobile / Tablet Top Navigation Bar */}
+      <div className="lg:hidden shrink-0 px-3 py-2.5 border-b border-slate-800 bg-slate-900/95 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileQueueOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 inline-flex items-center gap-1.5 shrink-0"
+          >
+            <Menu className="w-4 h-4 text-amber-400" />
+            <span>Queue ({hymns.length})</span>
+            {activeQueueCount > 0 && (
+              <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
+            )}
+          </button>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-slate-100 truncate">
+              {selectedHymn ? selectedHymn.title : 'ELM Sync Studio'}
+            </div>
+            {runtime.stage !== 'idle' && (
+              <div className="text-[10px] text-sky-300 truncate">{runtime.message}</div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAddOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Add
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="Settings & Marker Rules"
+            className="p-1.5 rounded-lg border border-slate-700 bg-slate-800 text-slate-300 hover:text-amber-300"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Desktop Sidebar */}
+      <div className="hidden lg:flex h-full shrink-0">
+        <SidebarQueue
+          hymns={hymns}
+          selectedId={selectedId}
+          runtime={runtime}
+          onSelect={setSelectedId}
+          onOpenAdd={() => setAddOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onDelete={(id) => void handleDelete(id)}
+          onToggleReleased={(id, released) => void handlePatch(id, { released })}
+          onMarkAllReadyReleased={(ids) => void handleMarkAllReadyReleased(ids)}
+          onBulkExport={(scope) => void handleBulkExport(scope)}
+        />
+      </div>
+
+      {/* Mobile Queue Drawer */}
+      {mobileQueueOpen && (
+        <div className="lg:hidden fixed inset-0 z-40 flex">
+          <div
+            className="fixed inset-0 bg-black/70 backdrop-blur-xs"
+            onClick={() => setMobileQueueOpen(false)}
+          />
+          <div className="relative z-10 h-full w-[85vw] max-w-xs shadow-2xl">
+            <SidebarQueue
+              hymns={hymns}
+              selectedId={selectedId}
+              runtime={runtime}
+              onSelect={(id) => {
+                setSelectedId(id);
+                setMobileQueueOpen(false);
+              }}
+              onOpenAdd={() => {
+                setMobileQueueOpen(false);
+                setAddOpen(true);
+              }}
+              onOpenSettings={() => {
+                setMobileQueueOpen(false);
+                setSettingsOpen(true);
+              }}
+              onCloseMobile={() => setMobileQueueOpen(false)}
+              onDelete={(id) => void handleDelete(id)}
+              onToggleReleased={(id, released) => void handlePatch(id, { released })}
+              onMarkAllReadyReleased={(ids) => void handleMarkAllReadyReleased(ids)}
+              onBulkExport={(scope) => void handleBulkExport(scope)}
+            />
+          </div>
+        </div>
+      )}
 
       {selectedHymn ? (
         <SyncStudio
@@ -196,7 +282,7 @@ export default function App() {
           onNotify={setToast}
         />
       ) : (
-        <main className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+        <main className="flex-1 flex flex-col items-center justify-center p-6 sm:p-8 text-center">
           <img
             src="/brand/elm-icon.svg"
             alt="ELM Logo"

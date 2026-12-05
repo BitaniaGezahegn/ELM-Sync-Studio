@@ -108,9 +108,9 @@ export function AddHymnModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-slate-900 border border-slate-700 rounded-xl w-full max-w-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+      <div className="bg-slate-900 border border-slate-700 rounded-xl w-full max-w-3xl shadow-2xl overflow-hidden flex flex-col max-h-[95dvh] sm:max-h-[92vh]">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
           <h2 className="text-base font-semibold text-slate-100">
             Add Mezmur to Sync Queue
           </h2>
@@ -123,7 +123,7 @@ export function AddHymnModal({
           </button>
         </div>
 
-        <form onSubmit={handleFormSubmit} className="p-5 space-y-4 overflow-y-auto">
+        <form onSubmit={handleFormSubmit} className="p-3.5 sm:p-5 space-y-4 overflow-y-auto">
           <label
             onDragOver={(e) => {
               e.preventDefault();
@@ -220,7 +220,7 @@ export function AddHymnModal({
               </button>
             </div>
 
-            <code className="text-amber-300/90 bg-slate-950 px-2 py-1 rounded border border-slate-800 truncate max-w-xs">
+            <code className="text-amber-300/90 bg-slate-950 px-2 py-1 rounded border border-slate-800 truncate max-w-full sm:max-w-xs">
               [00:00.00]
               {includeMusicSymbols ? '♪ ' : ''}
               {title.trim() || 'Title'}
