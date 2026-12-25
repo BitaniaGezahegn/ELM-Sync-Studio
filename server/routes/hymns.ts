@@ -15,7 +15,7 @@ import {
   readAudioDurationMs,
 } from '../audioInfo.js';
 import { extractLyricsFromImages } from '../gemini/ocrLyrics.js';
-import { formatErrorMessage } from '../gemini/retry.js';
+import { formatErrorMessage, isAbortError } from '../gemini/retry.js';
 import { hasCachedAsrAny } from '../gemini/transcribe.js';
 import type { AlignmentRequestMode, QueueManager } from '../queue/worker.js';
 import {
@@ -48,7 +48,15 @@ const PatchHymnSchema = z.object({
   lines: z.array(SyncedLineSchema).optional(),
   globalOffsetMs: z.number().int().optional(),
   status: z
-    .enum(['queued', 'transcribing', 'aligning', 'needs_review', 'ready', 'error'])
+    .enum([
+      'queued',
+      'transcribing',
+      'aligning',
+      'needs_review',
+      'ready',
+      'cancelled',
+      'error',
+    ])
     .optional(),
 });
 
@@ -179,6 +187,15 @@ export function createHymnsRouter(queue: QueueManager): Router {
     res.json(updated);
   });
 
+  router.post('/:id/cancel', async (req, res) => {
+    const updated = await queue.cancelHymn(req.params.id);
+    if (!updated) {
+      res.status(404).json({ error: 'Hymn not found.' });
+      return;
+    }
+    res.json(updated);
+  });
+
   router.delete('/:id', async (req, res) => {
     const removed = await queue.deleteHymn(req.params.id);
     if (!removed) {
@@ -250,6 +267,13 @@ export function createHymnsRouter(queue: QueueManager): Router {
   });
 
   router.post('/ocr-lyrics', imageUpload.array('images', 6), async (req, res) => {
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.on('close', onClose);
     try {
       const files = Array.isArray(req.files) ? req.files : [];
       if (files.length === 0) {
@@ -263,12 +287,25 @@ export function createHymnsRouter(queue: QueueManager): Router {
       const result = await extractLyricsFromImages({
         images,
         model: queue.getConfig().ocrModel ?? 'gemini-4-hydrogen',
+        signal: abortController.signal,
       });
-      res.json(result);
+      if (!res.writableEnded) {
+        res.json(result);
+      }
     } catch (err) {
-      res.status(500).json({
-        error: formatErrorMessage(err),
-      });
+      if (abortController.signal.aborted || isAbortError(err)) {
+        if (!res.headersSent && !res.writableEnded) {
+          res.status(499).json({ error: 'Cancelled by user.' });
+        }
+        return;
+      }
+      if (!res.writableEnded) {
+        res.status(500).json({
+          error: formatErrorMessage(err),
+        });
+      }
+    } finally {
+      res.off('close', onClose);
     }
   });
 

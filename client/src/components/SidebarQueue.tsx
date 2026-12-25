@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  Ban,
   CheckCircle2,
   Clock,
   Download,
@@ -9,6 +10,7 @@ import {
   Search,
   Settings,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,6 +25,7 @@ interface SidebarQueueProps {
   onOpenAdd: () => void;
   onOpenSettings: () => void;
   onCloseMobile?: () => void;
+  onCancel: (id: string) => void;
   onDelete: (id: string) => void;
   onToggleReleased: (id: string, released: boolean) => void;
   onMarkAllReadyReleased: (ids: string[]) => void;
@@ -31,7 +34,11 @@ interface SidebarQueueProps {
 
 const STATUS_BADGE: Record<
   HymnStatus,
-  { label: string; className: string; icon: 'spin' | 'clock' | 'warn' | 'ok' | 'err' }
+  {
+    label: string;
+    className: string;
+    icon: 'spin' | 'clock' | 'warn' | 'ok' | 'cancelled' | 'err';
+  }
 > = {
   queued: {
     label: 'Queued',
@@ -58,6 +65,11 @@ const STATUS_BADGE: Record<
     className: 'bg-emerald-950/80 text-emerald-300 border-emerald-700/60',
     icon: 'ok',
   },
+  cancelled: {
+    label: 'Cancelled',
+    className: 'bg-slate-800/90 text-slate-300 border-slate-600/70',
+    icon: 'cancelled',
+  },
   error: {
     label: 'Error',
     className: 'bg-rose-950/80 text-rose-300 border-rose-700/60',
@@ -80,6 +92,7 @@ export function SidebarQueue({
   onOpenAdd,
   onOpenSettings,
   onCloseMobile,
+  onCancel,
   onDelete,
   onToggleReleased,
   onMarkAllReadyReleased,
@@ -173,11 +186,24 @@ export function SidebarQueue({
         </button>
 
         {runtime.stage !== 'idle' && (
-          <div className="rounded-lg border border-sky-800/70 bg-sky-950/60 px-2.5 py-2 text-xs text-sky-200 flex items-center gap-2">
-            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-sky-300" />
-            <span className="truncate" title={runtime.message}>
-              {runtime.message}
-            </span>
+          <div className="rounded-lg border border-sky-800/70 bg-sky-950/60 px-2.5 py-2 text-xs text-sky-200 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-sky-300" />
+              <span className="truncate" title={runtime.message}>
+                {runtime.message}
+              </span>
+            </div>
+            {runtime.activeHymnId && (
+              <button
+                type="button"
+                onClick={() => onCancel(runtime.activeHymnId!)}
+                title="Cancel active process and move to next item in queue"
+                className="shrink-0 px-2 py-0.5 rounded border border-rose-700/70 bg-rose-950/70 hover:bg-rose-900/80 text-[11px] font-medium text-rose-200 inline-flex items-center gap-1 transition"
+              >
+                <Square className="w-2.5 h-2.5 fill-current" />
+                Stop
+              </button>
+            )}
           </div>
         )}
 
@@ -273,6 +299,25 @@ export function SidebarQueue({
                     </div>
                   </div>
                   <div className="flex items-center gap-0.5 shrink-0">
+                    {(h.status === 'queued' ||
+                      h.status === 'transcribing' ||
+                      h.status === 'aligning') && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCancel(h.id);
+                        }}
+                        title={
+                          h.status === 'queued'
+                            ? 'Cancel queued item'
+                            : 'Cancel active process'
+                        }
+                        className="p-1 rounded text-rose-300 bg-rose-950/50 hover:bg-rose-900/70 transition"
+                      >
+                        <Square className="w-3 h-3 fill-current" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={(e) => {
@@ -317,6 +362,7 @@ export function SidebarQueue({
                       {badge.icon === 'clock' && <Clock className="w-3 h-3" />}
                       {badge.icon === 'warn' && <AlertCircle className="w-3 h-3" />}
                       {badge.icon === 'ok' && <CheckCircle2 className="w-3 h-3" />}
+                      {badge.icon === 'cancelled' && <Ban className="w-3 h-3" />}
                       {badge.icon === 'err' && <AlertCircle className="w-3 h-3" />}
                       {badge.label}
                     </span>

@@ -12,7 +12,11 @@ import type {
 } from '../../shared/types.js';
 import { inferAudioMimeType } from '../audioInfo.js';
 import { getGenAIClient } from './client.js';
-import { withRateLimitRetry, type RetryStatusUpdate } from './retry.js';
+import {
+  throwIfAborted,
+  withRateLimitRetry,
+  type RetryStatusUpdate,
+} from './retry.js';
 import { uploadAudioAndWait } from './transcribe.js';
 
 const AlignmentOutputZod = z.object({
@@ -181,11 +185,14 @@ export interface AlignHymnOptions {
   audioFilePath?: string;
   audioMimeType?: string;
   aiClient?: GoogleGenAI;
+  signal?: AbortSignal;
   onRetry?: (update: RetryStatusUpdate) => void;
   onRetryResume?: (nextAttempt: number, maxAttempts: number) => void;
 }
 
 export async function alignHymnLyrics(options: AlignHymnOptions): Promise<SyncedLine[]> {
+  const signal = options.signal;
+  throwIfAborted(signal);
   const ai = options.aiClient ?? getGenAIClient();
   const isDirectAudio = !options.transcript;
 
@@ -212,8 +219,8 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
       const mimeType =
         options.audioMimeType ?? inferAudioMimeType(options.audioFilePath!);
       const uploaded = await withRateLimitRetry(
-        () => uploadAudioAndWait(ai, options.audioFilePath!, mimeType),
-        { onRetry: options.onRetry, onRetryResume: options.onRetryResume }
+        () => uploadAudioAndWait(ai, options.audioFilePath!, mimeType, signal),
+        { onRetry: options.onRetry, onRetryResume: options.onRetryResume, signal }
       );
       uploadedName = uploaded.name;
 
@@ -240,12 +247,14 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
       ];
     }
 
+    throwIfAborted(signal);
     const response = await withRateLimitRetry(
       () =>
         ai.models.generateContent({
           model: options.model,
           contents: contents as never,
           config: {
+            abortSignal: signal,
             thinkingConfig: {
               thinkingLevel: mapThinkingLevel(options.thinkingLevel),
             },
@@ -254,8 +263,9 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
             responseSchema: ALIGNMENT_RESPONSE_SCHEMA,
           },
         }),
-      { onRetry: options.onRetry, onRetryResume: options.onRetryResume }
+      { onRetry: options.onRetry, onRetryResume: options.onRetryResume, signal }
     );
+    throwIfAborted(signal);
 
     const rawText = response.text?.trim();
     if (!rawText) {
@@ -281,9 +291,12 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
     });
   } finally {
     if (uploadedName) {
-      await ai.files.delete({ name: uploadedName }).catch(() => {
+      const cleanup = ai.files.delete({ name: uploadedName }).catch(() => {
         // Best-effort cleanup
       });
+      if (!signal?.aborted) {
+        await cleanup;
+      }
     }
   }
 }

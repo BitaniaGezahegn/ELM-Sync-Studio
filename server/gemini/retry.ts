@@ -10,13 +10,93 @@ export interface RetryOptions {
   maxAttempts?: number;
   baseDelayMs?: number;
   maxDelayMs?: number;
-  sleep?: (ms: number) => Promise<void>;
+  signal?: AbortSignal;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   onRetry?: (update: RetryStatusUpdate) => void;
   onRetryResume?: (nextAttempt: number, maxAttempts: number) => void;
 }
 
-export function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+export class CancelledError extends Error {
+  constructor(message = 'Cancelled by user') {
+    super(message);
+    this.name = 'AbortError';
+  }
+}
+
+export function isAbortError(error: unknown): boolean {
+  if (!error) return false;
+  if (error instanceof CancelledError) return true;
+  for (const item of getErrorChain(error)) {
+    const err = item as Record<string, unknown>;
+    if (err.name === 'AbortError') return true;
+    if (err.code === 'ABORT_ERR') return true;
+  }
+  return false;
+}
+
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  const reason: unknown = signal.reason;
+  if (reason instanceof CancelledError) throw reason;
+  if (reason instanceof Error && isAbortError(reason)) throw reason;
+  throw new CancelledError();
+}
+
+export function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    try {
+      throwIfAborted(signal);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      try {
+        throwIfAborted(signal);
+      } catch (err) {
+        reject(err);
+      }
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+export function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    try {
+      throwIfAborted(signal);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      try {
+        throwIfAborted(signal);
+      } catch (err) {
+        reject(err);
+      }
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 const RETRYABLE_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504]);
@@ -99,6 +179,7 @@ export function extractErrorStatus(error: unknown): number | undefined {
 }
 
 export function isRetryableError(error: unknown): boolean {
+  if (isAbortError(error)) return false;
   const status = extractErrorStatus(error);
   if (status !== undefined && RETRYABLE_STATUS_CODES.has(status)) return true;
 
@@ -133,13 +214,19 @@ export async function withRateLimitRetry<T>(
   const baseDelayMs = options.baseDelayMs ?? 5000;
   const maxDelayMs = options.maxDelayMs ?? 60000;
   const sleep = options.sleep ?? defaultSleep;
+  const signal = options.signal;
 
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    throwIfAborted(signal);
     try {
-      return await fn();
+      return await raceWithAbort(fn(), signal);
     } catch (error) {
       lastError = error;
+      if (signal?.aborted || isAbortError(error)) {
+        throwIfAborted(signal);
+        throw error;
+      }
       if (attempt >= maxAttempts || !isRetryableError(error)) {
         throw error;
       }
@@ -165,7 +252,8 @@ export async function withRateLimitRetry<T>(
                   ? 'Network connection failed'
                   : 'Transient API error',
       });
-      await sleep(waitMs);
+      await raceWithAbort(sleep(waitMs, signal), signal);
+      throwIfAborted(signal);
       options.onRetryResume?.(attempt + 1, maxAttempts);
     }
   }

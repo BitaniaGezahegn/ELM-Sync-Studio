@@ -8,6 +8,7 @@ export type HymnStatus =
   | 'aligning'
   | 'needs_review'
   | 'ready'
+  | 'cancelled'
   | 'error';
 
 export interface MarkerRules {

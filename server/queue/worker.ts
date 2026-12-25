@@ -9,8 +9,12 @@ import type {
 } from '../../shared/types.js';
 import { alignHymnLyrics } from '../gemini/aligner.js';
 import {
+  CancelledError,
   defaultSleep,
   formatErrorMessage,
+  isAbortError,
+  raceWithAbort,
+  throwIfAborted,
   type RetryStatusUpdate,
 } from '../gemini/retry.js';
 import {
@@ -33,6 +37,9 @@ export class QueueManager extends EventEmitter {
   private config!: AppConfig;
   private processing = false;
   private pendingModes = new Map<string, AlignmentRequestMode>();
+  private activeJob: { hymnId: string; jobId: number; controller: AbortController } | null =
+    null;
+  private nextJobId = 1;
   private lastGeminiCallAt = 0;
   private runtime: QueueRuntimeStatus = {
     activeHymnId: null,
@@ -159,6 +166,10 @@ export class QueueManager extends EventEmitter {
   ): Promise<HymnItem | null> {
     const idx = this.hymns.findIndex((h) => h.id === id);
     if (idx === -1) return null;
+    if (this.activeJob?.hymnId === id) {
+      this.clearRetryTimer();
+      this.activeJob.controller.abort(new CancelledError('Restarted by user'));
+    }
     this.pendingModes.set(id, mode);
     const updated: HymnItem = {
       ...this.hymns[idx],
@@ -173,11 +184,49 @@ export class QueueManager extends EventEmitter {
     return updated;
   }
 
+  async cancelHymn(id: string): Promise<HymnItem | null> {
+    const idx = this.hymns.findIndex((h) => h.id === id);
+    if (idx === -1) return null;
+    this.pendingModes.delete(id);
+
+    const current = this.hymns[idx];
+    const isActive = this.activeJob?.hymnId === id;
+    const isCancellable =
+      isActive ||
+      current.status === 'queued' ||
+      current.status === 'transcribing' ||
+      current.status === 'aligning';
+
+    if (!isCancellable) {
+      return current;
+    }
+
+    if (isActive && this.activeJob) {
+      this.clearRetryTimer();
+      this.activeJob.controller.abort(new CancelledError('Cancelled by user'));
+    }
+
+    const updated: HymnItem = {
+      ...current,
+      status: 'cancelled',
+      errorMessage: 'Cancelled by user.',
+      updatedAt: new Date().toISOString(),
+    };
+    this.hymns[idx] = updated;
+    await this.persist();
+    this.emitSse({ type: 'hymn_updated', hymn: updated });
+    return updated;
+  }
+
   async deleteHymn(id: string): Promise<HymnItem | null> {
     const idx = this.hymns.findIndex((h) => h.id === id);
     if (idx === -1) return null;
     const [removed] = this.hymns.splice(idx, 1);
     this.pendingModes.delete(id);
+    if (this.activeJob?.hymnId === id) {
+      this.clearRetryTimer();
+      this.activeJob.controller.abort(new CancelledError('Hymn deleted'));
+    }
     await this.persist();
     this.emitSse({ type: 'hymn_deleted', id });
     return removed;
@@ -196,7 +245,16 @@ export class QueueManager extends EventEmitter {
     await saveQueue({ hymns: this.hymns });
   }
 
-  private async enforceCooldown(hymnId: string): Promise<void> {
+  private isJobActive(jobId: number, signal: AbortSignal): boolean {
+    return !signal.aborted && this.activeJob?.jobId === jobId;
+  }
+
+  private async enforceCooldown(
+    hymnId: string,
+    jobId: number,
+    signal: AbortSignal
+  ): Promise<void> {
+    throwIfAborted(signal);
     const delayMs = this.config.rateLimitDelayMs;
     if (delayMs <= 0 || this.lastGeminiCallAt === 0) return;
     const elapsed = Date.now() - this.lastGeminiCallAt;
@@ -205,13 +263,16 @@ export class QueueManager extends EventEmitter {
 
     const totalSec = Math.ceil(remaining / 1000);
     for (let s = totalSec; s >= 1; s--) {
-      this.setRuntime({
-        activeHymnId: hymnId,
-        stage: 'cooldown',
-        message: `Rate-limit cooldown: ${s}s`,
-        waitSecondsRemaining: s,
-      });
-      await defaultSleep(Math.min(1000, remaining));
+      throwIfAborted(signal);
+      if (this.isJobActive(jobId, signal)) {
+        this.setRuntime({
+          activeHymnId: hymnId,
+          stage: 'cooldown',
+          message: `Rate-limit cooldown: ${s}s`,
+          waitSecondsRemaining: s,
+        });
+      }
+      await defaultSleep(Math.min(1000, remaining), signal);
     }
   }
 
@@ -224,10 +285,20 @@ export class QueueManager extends EventEmitter {
     }
   }
 
-  private countdownRetry(hymnId: string, update: RetryStatusUpdate): void {
+  private countdownRetry(
+    hymnId: string,
+    jobId: number,
+    signal: AbortSignal,
+    update: RetryStatusUpdate
+  ): void {
+    if (!this.isJobActive(jobId, signal)) return;
     this.clearRetryTimer();
     let secs = Math.max(1, Math.ceil(update.waitMs / 1000));
     const emitCountdown = () => {
+      if (!this.isJobActive(jobId, signal)) {
+        this.clearRetryTimer();
+        return;
+      }
       this.setRuntime({
         activeHymnId: hymnId,
         stage: 'retrying',
@@ -238,7 +309,7 @@ export class QueueManager extends EventEmitter {
     emitCountdown();
     this.retryTimer = setInterval(() => {
       secs = Math.max(0, secs - 1);
-      if (secs <= 0) {
+      if (secs <= 0 || !this.isJobActive(jobId, signal)) {
         this.clearRetryTimer();
       } else {
         emitCountdown();
@@ -261,6 +332,8 @@ export class QueueManager extends EventEmitter {
       }
     } finally {
       this.processing = false;
+      this.activeJob = null;
+      this.clearRetryTimer();
       this.setRuntime({
         activeHymnId: null,
         stage: 'idle',
@@ -276,13 +349,22 @@ export class QueueManager extends EventEmitter {
   ): Promise<void> {
     const getLive = () => this.hymns.find((h) => h.id === hymnId);
     const current = getLive();
-    if (!current) return;
+    if (!current || current.status !== 'queued') return;
+
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const jobId = this.nextJobId++;
+    this.activeJob = { hymnId, jobId, controller };
 
     const parsedLyrics = parseRawLyrics(current.rawLyrics, this.config.markerRules);
     const hasLyrics = parsedLyrics.sequence.length > 0;
 
     try {
-      const audioPath = await ensureAudioFileLocal(current.audioStoredFile);
+      const audioPath = await raceWithAbort(
+        ensureAudioFileLocal(current.audioStoredFile),
+        signal
+      );
+      throwIfAborted(signal);
       if (!audioPath) {
         throw new Error(
           `Audio file "${current.audioStoredFile}" was not found locally or in cloud storage.`
@@ -291,10 +373,16 @@ export class QueueManager extends EventEmitter {
 
       let transcript;
       if (mode === 'asr') {
-        const cachedAlready = await hasCachedAsrAny(current.audioSha256);
+        const cachedAlready = await raceWithAbort(
+          hasCachedAsrAny(current.audioSha256),
+          signal
+        );
+        throwIfAborted(signal);
         if (!cachedAlready) {
-          await this.enforceCooldown(hymnId);
+          await this.enforceCooldown(hymnId, jobId, signal);
+          if (!this.isJobActive(jobId, signal)) return;
           await this.setHymnStatus(hymnId, 'transcribing');
+          if (!this.isJobActive(jobId, signal)) return;
           this.setRuntime({
             activeHymnId: hymnId,
             stage: 'transcribing',
@@ -303,32 +391,41 @@ export class QueueManager extends EventEmitter {
           });
         }
 
-        const asrResult = await transcribeAudioWithCache({
-          filePath: audioPath,
-          mimeType: current.audioMimeType,
-          sha256: current.audioSha256,
-          durationMs: current.audioDurationMs,
-          onRetry: (u) => this.countdownRetry(hymnId, u),
-          onRetryResume: (attempt, max) => {
-            this.clearRetryTimer();
-            this.setRuntime({
-              activeHymnId: hymnId,
-              stage: 'transcribing',
-              message: `Transcribing "${current.title}" (attempt ${attempt}/${max})…`,
-              waitSecondsRemaining: 0,
-            });
-          },
-        });
+        const asrResult = await raceWithAbort(
+          transcribeAudioWithCache({
+            filePath: audioPath,
+            mimeType: current.audioMimeType,
+            sha256: current.audioSha256,
+            durationMs: current.audioDurationMs,
+            signal,
+            onRetry: (u) => this.countdownRetry(hymnId, jobId, signal, u),
+            onRetryResume: (attempt, max) => {
+              if (!this.isJobActive(jobId, signal)) return;
+              this.clearRetryTimer();
+              this.setRuntime({
+                activeHymnId: hymnId,
+                stage: 'transcribing',
+                message: `Transcribing "${current.title}" (attempt ${attempt}/${max})…`,
+                waitSecondsRemaining: 0,
+              });
+            },
+          }),
+          signal
+        );
+        throwIfAborted(signal);
         this.clearRetryTimer();
         transcript = asrResult.transcript;
         if (!asrResult.fromCache) {
           this.lastGeminiCallAt = Date.now();
         }
+        if (!this.isJobActive(jobId, signal)) return;
         await this.patchHymnInternal(hymnId, { asrCached: true });
       }
 
-      await this.enforceCooldown(hymnId);
+      await this.enforceCooldown(hymnId, jobId, signal);
+      if (!this.isJobActive(jobId, signal)) return;
       await this.setHymnStatus(hymnId, 'aligning');
+      if (!this.isJobActive(jobId, signal)) return;
       this.setRuntime({
         activeHymnId: hymnId,
         stage: 'aligning',
@@ -339,29 +436,36 @@ export class QueueManager extends EventEmitter {
         waitSecondsRemaining: 0,
       });
 
-      const lines = await alignHymnLyrics({
-        parsedLyrics,
-        audioDurationMs: current.audioDurationMs,
-        model: this.config.alignerModel,
-        thinkingLevel: this.config.thinkingLevel,
-        maxWordsPerLine: this.config.maxWordsPerLine,
-        pauseSplitThresholdMs: this.config.pauseSplitThresholdMs,
-        interludeTag: this.config.interludeTag,
-        interludeGapThresholdMs: this.config.interludeGapThresholdMs,
-        transcript: mode === 'asr' ? transcript : undefined,
-        audioFilePath: mode === 'audio_direct' ? audioPath : undefined,
-        audioMimeType: current.audioMimeType,
-        onRetry: (u) => this.countdownRetry(hymnId, u),
-        onRetryResume: (attempt, max) => {
-          this.clearRetryTimer();
-          this.setRuntime({
-            activeHymnId: hymnId,
-            stage: 'aligning',
-            message: `Aligning "${current.title}" via ${this.config.alignerModel} (attempt ${attempt}/${max})…`,
-            waitSecondsRemaining: 0,
-          });
-        },
-      });
+      const lines = await raceWithAbort(
+        alignHymnLyrics({
+          parsedLyrics,
+          audioDurationMs: current.audioDurationMs,
+          model: this.config.alignerModel,
+          thinkingLevel: this.config.thinkingLevel,
+          maxWordsPerLine: this.config.maxWordsPerLine,
+          pauseSplitThresholdMs: this.config.pauseSplitThresholdMs,
+          interludeTag: this.config.interludeTag,
+          interludeGapThresholdMs: this.config.interludeGapThresholdMs,
+          transcript: mode === 'asr' ? transcript : undefined,
+          audioFilePath: mode === 'audio_direct' ? audioPath : undefined,
+          audioMimeType: current.audioMimeType,
+          signal,
+          onRetry: (u) => this.countdownRetry(hymnId, jobId, signal, u),
+          onRetryResume: (attempt, max) => {
+            if (!this.isJobActive(jobId, signal)) return;
+            this.clearRetryTimer();
+            this.setRuntime({
+              activeHymnId: hymnId,
+              stage: 'aligning',
+              message: `Aligning "${current.title}" via ${this.config.alignerModel} (attempt ${attempt}/${max})…`,
+              waitSecondsRemaining: 0,
+            });
+          },
+        }),
+        signal
+      );
+      throwIfAborted(signal);
+      if (!this.isJobActive(jobId, signal)) return;
       this.clearRetryTimer();
 
       this.lastGeminiCallAt = Date.now();
@@ -374,13 +478,23 @@ export class QueueManager extends EventEmitter {
         lastAlignmentMode: mode,
       });
     } catch (error) {
-      this.clearRetryTimer();
+      if (this.activeJob?.jobId === jobId) {
+        this.clearRetryTimer();
+      }
+      if (signal.aborted || isAbortError(error) || this.activeJob?.jobId !== jobId) {
+        console.log(`Cancelled processing hymn "${current.title}" (${hymnId})`);
+        return;
+      }
       const message = formatErrorMessage(error);
       console.error(`Failed processing hymn "${current.title}" (${hymnId}):`, error);
       await this.patchHymnInternal(hymnId, {
         status: 'error',
         errorMessage: message,
       });
+    } finally {
+      if (this.activeJob?.jobId === jobId) {
+        this.activeJob = null;
+      }
     }
   }
 

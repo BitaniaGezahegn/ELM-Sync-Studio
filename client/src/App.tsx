@@ -9,6 +9,7 @@ import type {
 import {
   bulkExportZip,
   bulkSetReleased,
+  cancelHymn,
   deleteHymn,
   fetchConfig,
   fetchHymns,
@@ -143,6 +144,16 @@ export default function App() {
     );
   };
 
+  const handleCancel = async (id: string) => {
+    try {
+      const updated = await cancelHymn(id);
+      setHymns((prev) => prev.map((h) => (h.id === id ? updated : h)));
+      setToast(`Cancelled "${updated.title}"`);
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'Failed to cancel process');
+    }
+  };
+
   const handleDelete = async (id: string) => {
     await deleteHymn(id);
     setHymns((prev) => {
@@ -230,6 +241,7 @@ export default function App() {
           onSelect={setSelectedId}
           onOpenAdd={() => setAddOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
+          onCancel={(id) => void handleCancel(id)}
           onDelete={(id) => void handleDelete(id)}
           onToggleReleased={(id, released) => void handlePatch(id, { released })}
           onMarkAllReadyReleased={(ids) => void handleMarkAllReadyReleased(ids)}
@@ -262,6 +274,7 @@ export default function App() {
                 setSettingsOpen(true);
               }}
               onCloseMobile={() => setMobileQueueOpen(false)}
+              onCancel={(id) => void handleCancel(id)}
               onDelete={(id) => void handleDelete(id)}
               onToggleReleased={(id, released) => void handlePatch(id, { released })}
               onMarkAllReadyReleased={(ids) => void handleMarkAllReadyReleased(ids)}
@@ -274,11 +287,13 @@ export default function App() {
       {selectedHymn ? (
         <SyncStudio
           hymn={selectedHymn}
+          runtime={runtime}
           config={config}
           maxWordsPerLine={config?.maxWordsPerLine ?? 6}
           onPatch={handlePatch}
           onSaveConfig={handleSaveConfig}
           onRealign={handleRealign}
+          onCancel={handleCancel}
           onNotify={setToast}
         />
       ) : (

@@ -82,9 +82,11 @@ export function LyricsEditorPanel({
   const [extractingOcr, setExtractingOcr] = useState(false);
   const [ocrError, setOcrError] = useState<string | null>(null);
   const [imageDragActive, setImageDragActive] = useState(false);
+  const ocrAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
+      ocrAbortRef.current?.abort();
       for (const item of attachedImages) {
         URL.revokeObjectURL(item.previewUrl);
       }
@@ -111,12 +113,23 @@ export function LyricsEditorPanel({
     return merged.slice(0, 6);
   }, [markerRules.chorusDefinitionMarkers]);
 
+  const cancelOcrExtraction = () => {
+    ocrAbortRef.current?.abort();
+    ocrAbortRef.current = null;
+    setExtractingOcr(false);
+    notify('Cancelled image lyric extraction');
+  };
+
   const runOcrExtraction = async (files: File[], replaceExisting: boolean) => {
     if (files.length === 0) return;
+    ocrAbortRef.current?.abort();
+    const controller = new AbortController();
+    ocrAbortRef.current = controller;
     setExtractingOcr(true);
     setOcrError(null);
     try {
-      const result = await extractLyricsFromImagesApi(files);
+      const result = await extractLyricsFromImagesApi(files, controller.signal);
+      if (controller.signal.aborted) return;
       const current = lyricsRef.current.trim();
       if (replaceExisting || !current) {
         onChange(result.lyrics);
@@ -130,11 +143,21 @@ export function LyricsEditorPanel({
         `Extracted lyrics from ${files.length} image${files.length > 1 ? 's' : ''}${result.modelUsed ? ` (${result.modelUsed})` : ''}`
       );
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        return;
+      }
       setOcrError(
         err instanceof Error ? err.message : 'Failed to extract lyrics from image'
       );
     } finally {
-      setExtractingOcr(false);
+      if (ocrAbortRef.current === controller) {
+        ocrAbortRef.current = null;
+        setExtractingOcr(false);
+      }
     }
   };
 
@@ -403,30 +426,43 @@ export function LyricsEditorPanel({
                 </span>
               )}
             </div>
-            {attachedImages.length > 0 && (
+            {(extractingOcr || attachedImages.length > 0) && (
               <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={extractingOcr}
-                  onClick={() =>
-                    void runOcrExtraction(
-                      attachedImages.map((i) => i.file),
-                      true
-                    )
-                  }
-                  className="px-2 py-1 rounded bg-sky-600/80 hover:bg-sky-500 disabled:opacity-40 text-[11px] font-medium text-white"
-                >
-                  Re-extract All
-                </button>
-                <button
-                  type="button"
-                  disabled={extractingOcr}
-                  onClick={clearAttachedImages}
-                  className="p-1 rounded text-slate-400 hover:text-rose-300 hover:bg-slate-800"
-                  title="Clear attached images"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                {extractingOcr && (
+                  <button
+                    type="button"
+                    onClick={cancelOcrExtraction}
+                    className="px-2 py-1 rounded border border-rose-700/70 bg-rose-950/70 hover:bg-rose-900/80 text-[11px] font-medium text-rose-200"
+                  >
+                    Cancel
+                  </button>
+                )}
+                {attachedImages.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={extractingOcr}
+                      onClick={() =>
+                        void runOcrExtraction(
+                          attachedImages.map((i) => i.file),
+                          true
+                        )
+                      }
+                      className="px-2 py-1 rounded bg-sky-600/80 hover:bg-sky-500 disabled:opacity-40 text-[11px] font-medium text-white"
+                    >
+                      Re-extract All
+                    </button>
+                    <button
+                      type="button"
+                      disabled={extractingOcr}
+                      onClick={clearAttachedImages}
+                      className="p-1 rounded text-slate-400 hover:text-rose-300 hover:bg-slate-800"
+                      title="Clear attached images"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>

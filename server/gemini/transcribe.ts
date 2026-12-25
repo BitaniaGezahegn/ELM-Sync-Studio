@@ -12,7 +12,12 @@ import {
   r2PutText,
 } from '../storage/r2.js';
 import { getGenAIClient } from './client.js';
-import { defaultSleep, withRateLimitRetry, type RetryStatusUpdate } from './retry.js';
+import {
+  defaultSleep,
+  throwIfAborted,
+  withRateLimitRetry,
+  type RetryStatusUpdate,
+} from './retry.js';
 
 const MAX_WORD_TIMESTAMP_DURATION_MS = 30 * 60 * 1000;
 const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
@@ -138,19 +143,30 @@ export function extractWordsFromInteraction(interaction: unknown): {
 export async function uploadAudioAndWait(
   ai: GoogleGenAI,
   filePath: string,
-  mimeType: string
+  mimeType: string,
+  signal?: AbortSignal
 ) {
+  throwIfAborted(signal);
   // Pass a Blob instead of a path string so non-ASCII (Amharic) filenames
   // do not get placed raw into X-Goog-Upload-File-Name HTTP headers.
   const buffer = await fs.readFile(filePath);
+  throwIfAborted(signal);
   const blob = new Blob([buffer], { type: mimeType });
   const uploaded = await ai.files.upload({
     file: blob,
     config: {
       mimeType,
       displayName: path.basename(filePath),
+      abortSignal: signal,
     },
   });
+
+  if (signal?.aborted) {
+    if (uploaded.name) {
+      void ai.files.delete({ name: uploaded.name }).catch(() => {});
+    }
+    throwIfAborted(signal);
+  }
 
   if (!uploaded.name || !uploaded.uri) {
     throw new Error('Gemini Files API upload did not return file name/URI.');
@@ -159,12 +175,19 @@ export async function uploadAudioAndWait(
   let current = uploaded;
   let checks = 0;
   while (current.state === 'PROCESSING' && checks < 30) {
-    await defaultSleep(1500);
+    await defaultSleep(1500, signal);
     current = await withRateLimitRetry(
-      () => ai.files.get({ name: uploaded.name! }),
-      { maxAttempts: 3, baseDelayMs: 2000 }
+      () => ai.files.get({ name: uploaded.name!, config: { abortSignal: signal } }),
+      { maxAttempts: 3, baseDelayMs: 2000, signal }
     );
     checks += 1;
+  }
+
+  if (signal?.aborted) {
+    if (uploaded.name) {
+      void ai.files.delete({ name: uploaded.name }).catch(() => {});
+    }
+    throwIfAborted(signal);
   }
 
   if (current.state === 'FAILED') {
@@ -181,6 +204,7 @@ export interface TranscribeOptions {
   durationMs?: number;
   forceRefresh?: boolean;
   aiClient?: GoogleGenAI;
+  signal?: AbortSignal;
   onRetry?: (update: RetryStatusUpdate) => void;
   onRetryResume?: (nextAttempt: number, maxAttempts: number) => void;
 }
@@ -193,10 +217,13 @@ export interface TranscribeResult {
 export async function transcribeAudioWithCache(
   options: TranscribeOptions
 ): Promise<TranscribeResult> {
+  const signal = options.signal;
+  throwIfAborted(signal);
   await ensureWorkspaceDirs();
   const sha256 = options.sha256 ?? (await computeFileSha256(options.filePath));
   const durationMs =
     options.durationMs ?? (await readAudioDurationMs(options.filePath));
+  throwIfAborted(signal);
 
   if (!options.forceRefresh) {
     const cached = await readCachedAsr(sha256);
@@ -204,6 +231,7 @@ export async function transcribeAudioWithCache(
       return { transcript: cached, fromCache: true };
     }
   }
+  throwIfAborted(signal);
 
   if (durationMs > MAX_WORD_TIMESTAMP_DURATION_MS) {
     throw new Error(
@@ -215,35 +243,40 @@ export async function transcribeAudioWithCache(
   const mimeType = options.mimeType ?? inferAudioMimeType(options.filePath);
 
   const uploaded = await withRateLimitRetry(
-    () => uploadAudioAndWait(ai, options.filePath, mimeType),
-    { onRetry: options.onRetry, onRetryResume: options.onRetryResume }
+    () => uploadAudioAndWait(ai, options.filePath, mimeType, signal),
+    { onRetry: options.onRetry, onRetryResume: options.onRetryResume, signal }
   );
 
   try {
+    throwIfAborted(signal);
     const interaction = await withRateLimitRetry(
       () =>
-        ai.interactions.create({
-          model: TRANSCRIBE_MODEL,
-          store: false,
-          input: [
-            {
-              type: 'audio',
-              uri: uploaded.uri!,
-              mime_type: (uploaded.mimeType ?? mimeType) as never,
-            },
-          ],
-          generation_config: {
-            transcription_config: {
-              language_codes: ['am-ET'],
-              mode: {
-                type: 'verbatim',
-                timestamp_granularities: ['word'],
+        ai.interactions.create(
+          {
+            model: TRANSCRIBE_MODEL,
+            store: false,
+            input: [
+              {
+                type: 'audio',
+                uri: uploaded.uri!,
+                mime_type: (uploaded.mimeType ?? mimeType) as never,
+              },
+            ],
+            generation_config: {
+              transcription_config: {
+                language_codes: ['am-ET'],
+                mode: {
+                  type: 'verbatim',
+                  timestamp_granularities: ['word'],
+                },
               },
             },
           },
-        }),
-      { onRetry: options.onRetry, onRetryResume: options.onRetryResume }
+          signal ? { signal } : undefined
+        ),
+      { onRetry: options.onRetry, onRetryResume: options.onRetryResume, signal }
     );
+    throwIfAborted(signal);
 
     const { fullText, words } = extractWordsFromInteraction(interaction);
     const transcript: CachedAsrTranscript = {
@@ -266,9 +299,12 @@ export async function transcribeAudioWithCache(
     return { transcript, fromCache: false };
   } finally {
     if (uploaded.name) {
-      await ai.files.delete({ name: uploaded.name }).catch(() => {
+      const cleanup = ai.files.delete({ name: uploaded.name }).catch(() => {
         // Best-effort remote cleanup
       });
+      if (!signal?.aborted) {
+        await cleanup;
+      }
     }
   }
 }

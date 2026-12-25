@@ -8,7 +8,12 @@ import {
 import { z } from 'zod';
 import type { OcrModel } from '../../shared/types.js';
 import { getGenAIClient } from './client.js';
-import { extractErrorStatus, withRateLimitRetry } from './retry.js';
+import {
+  extractErrorStatus,
+  isAbortError,
+  throwIfAborted,
+  withRateLimitRetry,
+} from './retry.js';
 
 export interface OcrImageInput {
   buffer: Buffer;
@@ -80,7 +85,8 @@ Return strict JSON matching the schema.`;
 async function runSingleOcrModel(
   ai: GoogleGenAI,
   model: OcrModel,
-  images: OcrImageInput[]
+  images: OcrImageInput[],
+  signal?: AbortSignal
 ): Promise<ExtractedLyricsResult> {
   const parts = [
     ...images.map((img) => ({
@@ -98,6 +104,7 @@ async function runSingleOcrModel(
         model,
         contents: [{ role: 'user', parts }] as never,
         config: {
+          abortSignal: signal,
           mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
           thinkingConfig: {
             thinkingLevel: ThinkingLevel.MEDIUM,
@@ -107,7 +114,7 @@ async function runSingleOcrModel(
           responseSchema: OCR_RESPONSE_SCHEMA,
         },
       }),
-    { maxAttempts: 3, baseDelayMs: 2500 }
+    { maxAttempts: 3, baseDelayMs: 2500, signal }
   );
 
   const rawText = response.text?.trim();
@@ -128,10 +135,12 @@ export async function extractLyricsFromImages(params: {
   images: OcrImageInput[];
   model?: OcrModel;
   aiClient?: GoogleGenAI;
+  signal?: AbortSignal;
 }): Promise<ExtractedLyricsResult> {
   if (params.images.length === 0) {
     throw new Error('At least one image is required for OCR extraction.');
   }
+  throwIfAborted(params.signal);
 
   const ai = params.aiClient ?? getGenAIClient();
   const primaryModel = params.model ?? DEFAULT_OCR_MODEL;
@@ -146,11 +155,15 @@ export async function extractLyricsFromImages(params: {
 
   let lastError: unknown;
   for (let i = 0; i < fallbackOrder.length; i++) {
+    throwIfAborted(params.signal);
     const model = fallbackOrder[i];
     try {
-      return await runSingleOcrModel(ai, model, params.images);
+      return await runSingleOcrModel(ai, model, params.images, params.signal);
     } catch (err) {
       lastError = err;
+      if (params.signal?.aborted || isAbortError(err)) {
+        throw err;
+      }
       const status = extractErrorStatus(err);
       const isQuotaOrModelMissing = status === 429 || status === 404 || status === 503;
       if (!isQuotaOrModelMissing || i === fallbackOrder.length - 1) {

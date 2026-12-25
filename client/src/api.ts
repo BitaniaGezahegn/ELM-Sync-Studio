@@ -102,7 +102,10 @@ export async function patchHymn(
   return res.json();
 }
 
-export async function extractLyricsFromImagesApi(images: File[]): Promise<{
+export async function extractLyricsFromImagesApi(
+  images: File[],
+  signal?: AbortSignal
+): Promise<{
   title?: string;
   artist?: string;
   lyrics: string;
@@ -115,6 +118,7 @@ export async function extractLyricsFromImagesApi(images: File[]): Promise<{
   const res = await fetch('/api/hymns/ocr-lyrics', {
     method: 'POST',
     body: form,
+    signal,
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -147,6 +151,17 @@ export async function realignHymn(
     body: JSON.stringify({ mode }),
   });
   if (!res.ok) throw new Error('Failed to enqueue re-alignment');
+  return res.json();
+}
+
+export async function cancelHymn(id: string): Promise<HymnItem> {
+  const res = await fetch(`/api/hymns/${id}/cancel`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || 'Failed to cancel process');
+  }
   return res.json();
 }
 
