@@ -9,6 +9,7 @@ import {
   FileEdit,
   Filter,
   Loader2,
+  MessageSquarePlus,
   Pencil,
   RefreshCw,
   Repeat,
@@ -39,6 +40,7 @@ import type {
   SyncedLine,
 } from '../../../shared/types.js';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.js';
+import { AiNoteComposer } from './AiNoteComposer.js';
 import { AudioBar } from './AudioBar.js';
 import { ExportMenu } from './ExportMenu.js';
 import { LyricsEditorPanel } from './LyricsEditorPanel.js';
@@ -56,13 +58,18 @@ interface SyncStudioProps {
       includeMusicSymbols: boolean;
       released: boolean;
       rawLyrics: string;
+      aiNote: string;
       lines: SyncedLine[];
       globalOffsetMs: number;
       status: HymnItem['status'];
     }>
   ) => Promise<void>;
   onSaveConfig: (nextConfig: AppConfig) => Promise<void>;
-  onRealign: (id: string, mode: 'asr' | 'audio_direct') => Promise<void>;
+  onRealign: (
+    id: string,
+    mode: 'asr' | 'audio_direct',
+    aiNote?: string
+  ) => Promise<void>;
   onCancel: (id: string) => Promise<void>;
   onNotify?: (message: string) => void;
 }
@@ -98,6 +105,9 @@ export function SyncStudio({
   const [rawModalOpen, setRawModalOpen] = useState(false);
   const [rawLyricsDraft, setRawLyricsDraft] = useState(hymn.rawLyrics);
   const [savingRawLyrics, setSavingRawLyrics] = useState(false);
+  const [aiNoteModalOpen, setAiNoteModalOpen] = useState(false);
+  const [aiNoteDraft, setAiNoteDraft] = useState(hymn.aiNote ?? '');
+  const [savingAiNote, setSavingAiNote] = useState(false);
   const [syncChorusEdits, setSyncChorusEdits] = useState(true);
   const [editSyncThisTime, setEditSyncThisTime] = useState(true);
   const [cancelling, setCancelling] = useState(false);
@@ -117,6 +127,8 @@ export function SyncStudio({
     setCustomOffsetInput(String(hymn.globalOffsetMs));
     setRawModalOpen(false);
     setRawLyricsDraft(hymn.rawLyrics);
+    setAiNoteModalOpen(false);
+    setAiNoteDraft(hymn.aiNote ?? '');
   }, [hymn.id]);
 
   useEffect(() => {
@@ -327,8 +339,8 @@ export function SyncStudio({
   }, [hymn.lines, selectedIdx]);
 
   useKeyboardShortcuts({
-    enabled: !rawModalOpen,
-    isEditingText: editingLineId !== null || rawModalOpen,
+    enabled: !rawModalOpen && !aiNoteModalOpen,
+    isEditingText: editingLineId !== null || rawModalOpen || aiNoteModalOpen,
     onTogglePlay: togglePlay,
     onMoveSelection: (delta) => {
       if (hymn.lines.length === 0) return;
@@ -521,7 +533,11 @@ export function SyncStudio({
             type="button"
             disabled={isBusy}
             onClick={() => void onRealign(hymn.id, 'asr')}
-            title="Uses locally cached ASR transcript when available (0 transcription calls)"
+            title={
+              hymn.aiNote
+                ? 'Uses cached ASR transcript when available and includes your saved AI note'
+                : 'Uses locally cached ASR transcript when available (0 transcription calls)'
+            }
             className="shrink-0 px-2.5 py-1.5 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 inline-flex items-center gap-1.5"
           >
             <RefreshCw className="w-3.5 h-3.5 text-sky-400" />
@@ -532,7 +548,11 @@ export function SyncStudio({
             type="button"
             disabled={isBusy}
             onClick={() => void onRealign(hymn.id, 'audio_direct')}
-            title="Fallback: send audio + lyrics directly to Gemini 3.8 Flash"
+            title={
+              hymn.aiNote
+                ? 'Fallback: send audio + lyrics + your saved AI note directly to Gemini 3.8 Flash'
+                : 'Fallback: send audio + lyrics directly to Gemini 3.8 Flash'
+            }
             className="shrink-0 px-2.5 py-1.5 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 inline-flex items-center gap-1.5"
           >
             <AudioLines className="w-3.5 h-3.5 text-amber-400" />
@@ -543,7 +563,30 @@ export function SyncStudio({
             type="button"
             disabled={isBusy}
             onClick={() => {
+              setAiNoteDraft(hymn.aiNote ?? '');
+              setAiNoteModalOpen(true);
+            }}
+            title={
+              hymn.aiNote
+                ? `Active AI note:\n${hymn.aiNote}`
+                : 'Send custom instructions or quick commands (e.g. longer lines) to the AI'
+            }
+            className={`shrink-0 px-2.5 py-1.5 rounded-md border disabled:opacity-40 inline-flex items-center gap-1.5 transition ${
+              hymn.aiNote
+                ? 'bg-amber-500/15 border-amber-500/60 text-amber-200 hover:bg-amber-500/25'
+                : 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200'
+            }`}
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5 text-amber-400" />
+            AI Note{hymn.aiNote ? ' •' : ''}
+          </button>
+
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => {
               setRawLyricsDraft(hymn.rawLyrics);
+              setAiNoteDraft(hymn.aiNote ?? '');
               setRawModalOpen(true);
             }}
             title="Edit raw lyrics, add ❴አዝ❵ / አዝ===== markers, or clean Telegram text"
@@ -731,6 +774,17 @@ export function SyncStudio({
                 >
                   Audio-Assisted Re-align
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiNoteDraft(hymn.aiNote ?? '');
+                    setAiNoteModalOpen(true);
+                  }}
+                  className="px-3 py-1.5 rounded border border-slate-600 bg-slate-900 hover:bg-slate-800 text-amber-200 text-xs inline-flex items-center gap-1"
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                  {hymn.aiNote ? 'Edit AI Note' : 'Add AI Note'}
+                </button>
               </div>
             </div>
           ) : hymn.status === 'error' ? (
@@ -756,6 +810,17 @@ export function SyncStudio({
                   className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs"
                 >
                   Try Audio-Assisted Re-align
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiNoteDraft(hymn.aiNote ?? '');
+                    setAiNoteModalOpen(true);
+                  }}
+                  className="px-3 py-1.5 rounded border border-rose-700/70 bg-slate-900/80 hover:bg-slate-800 text-amber-200 text-xs inline-flex items-center gap-1"
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                  {hymn.aiNote ? 'Edit AI Note' : 'Add AI Note'}
                 </button>
               </div>
             </div>
@@ -1071,7 +1136,7 @@ export function SyncStudio({
               </button>
             </div>
 
-            <div className="p-5 overflow-y-auto">
+            <div className="p-5 space-y-4 overflow-y-auto">
               <LyricsEditorPanel
                 rawLyrics={rawLyricsDraft}
                 onChange={setRawLyricsDraft}
@@ -1092,9 +1157,10 @@ export function SyncStudio({
                     void onPatch(hymn.id, patch);
                   }
                 }}
-                rows={11}
+                rows={10}
                 showLoadTxt={false}
               />
+              <AiNoteComposer value={aiNoteDraft} onChange={setAiNoteDraft} compact />
             </div>
 
             <div className="px-5 py-3.5 border-t border-slate-800 flex flex-wrap justify-end gap-2">
@@ -1111,7 +1177,10 @@ export function SyncStudio({
                 onClick={async () => {
                   setSavingRawLyrics(true);
                   try {
-                    await onPatch(hymn.id, { rawLyrics: rawLyricsDraft });
+                    await onPatch(hymn.id, {
+                      rawLyrics: rawLyricsDraft,
+                      aiNote: aiNoteDraft,
+                    });
                     setRawModalOpen(false);
                   } finally {
                     setSavingRawLyrics(false);
@@ -1127,8 +1196,11 @@ export function SyncStudio({
                 onClick={async () => {
                   setSavingRawLyrics(true);
                   try {
-                    await onPatch(hymn.id, { rawLyrics: rawLyricsDraft });
-                    await onRealign(hymn.id, 'asr');
+                    await onPatch(hymn.id, {
+                      rawLyrics: rawLyricsDraft,
+                      aiNote: aiNoteDraft,
+                    });
+                    await onRealign(hymn.id, 'asr', aiNoteDraft);
                     setRawModalOpen(false);
                   } finally {
                     setSavingRawLyrics(false);
@@ -1139,6 +1211,95 @@ export function SyncStudio({
                 {rawLyricsDraft.trim()
                   ? `Save & Re-align ${hymn.asrCached ? '(Cached ASR)' : ''}`
                   : `Auto-Transcribe ${hymn.asrCached ? '(Cached ASR)' : ''}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {aiNoteModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col max-h-[95dvh] sm:max-h-[90vh]">
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold text-slate-100">
+                  AI Note &amp; Re-align
+                </h3>
+                <p className="text-xs text-slate-400 truncate">{hymn.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAiNoteModalOpen(false)}
+                className="p-1 rounded text-slate-400 hover:text-slate-200 hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto">
+              <AiNoteComposer value={aiNoteDraft} onChange={setAiNoteDraft} />
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-800 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAiNoteModalOpen(false)}
+                className="px-4 py-2 text-xs rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingAiNote}
+                onClick={async () => {
+                  setSavingAiNote(true);
+                  try {
+                    await onPatch(hymn.id, { aiNote: aiNoteDraft });
+                    onNotify?.(
+                      aiNoteDraft.trim() ? 'AI note saved' : 'AI note cleared'
+                    );
+                    setAiNoteModalOpen(false);
+                  } finally {
+                    setSavingAiNote(false);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100 disabled:opacity-40"
+              >
+                Save Note Only
+              </button>
+              <button
+                type="button"
+                disabled={savingAiNote}
+                onClick={async () => {
+                  setSavingAiNote(true);
+                  try {
+                    await onRealign(hymn.id, 'audio_direct', aiNoteDraft);
+                    setAiNoteModalOpen(false);
+                  } finally {
+                    setSavingAiNote(false);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-medium rounded-lg border border-amber-700/70 bg-amber-950/60 hover:bg-amber-900/70 text-amber-200 disabled:opacity-40 inline-flex items-center gap-1.5"
+              >
+                <AudioLines className="w-3.5 h-3.5" />
+                Audio Re-align
+              </button>
+              <button
+                type="button"
+                disabled={savingAiNote}
+                onClick={async () => {
+                  setSavingAiNote(true);
+                  try {
+                    await onRealign(hymn.id, 'asr', aiNoteDraft);
+                    setAiNoteModalOpen(false);
+                  } finally {
+                    setSavingAiNote(false);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {hymn.asrCached ? 'Re-align (Cached ASR)' : 'Transcribe & Align'}
               </button>
             </div>
           </div>

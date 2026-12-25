@@ -6,6 +6,7 @@ import archiver from 'archiver';
 import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
+import { AI_NOTE_MAX_LENGTH } from '../../shared/aiPresets.js';
 import { buildExportFileName, formatElmLrc } from '../../shared/lrcFormatter.js';
 import type { HymnItem } from '../../shared/types.js';
 import {
@@ -45,6 +46,7 @@ const PatchHymnSchema = z.object({
   includeMusicSymbols: z.boolean().optional(),
   released: z.boolean().optional(),
   rawLyrics: z.string().optional(),
+  aiNote: z.string().max(AI_NOTE_MAX_LENGTH).optional(),
   lines: z.array(SyncedLineSchema).optional(),
   globalOffsetMs: z.number().int().optional(),
   status: z
@@ -58,6 +60,11 @@ const PatchHymnSchema = z.object({
       'error',
     ])
     .optional(),
+});
+
+const RealignSchema = z.object({
+  mode: z.enum(['asr', 'audio_direct']).optional(),
+  aiNote: z.string().max(AI_NOTE_MAX_LENGTH).optional(),
 });
 
 const BulkReleaseSchema = z.object({
@@ -107,6 +114,11 @@ export function createHymnsRouter(queue: QueueManager): Router {
       }
 
       const rawLyrics = String(req.body.rawLyrics ?? '').trim();
+      const aiNoteRaw =
+        typeof req.body.aiNote === 'string'
+          ? req.body.aiNote.trim().slice(0, AI_NOTE_MAX_LENGTH)
+          : '';
+      const aiNote = aiNoteRaw || undefined;
 
       // Multer decodes originalname as latin1 on some platforms; restore UTF-8 Amharic names cleanly
       const originalName = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
@@ -145,6 +157,7 @@ export function createHymnsRouter(queue: QueueManager): Router {
         audioSha256: sha256,
         audioDurationMs: durationMs,
         rawLyrics,
+        aiNote,
         status: 'queued',
         lines: [],
         globalOffsetMs: 0,
@@ -177,9 +190,13 @@ export function createHymnsRouter(queue: QueueManager): Router {
   });
 
   router.post('/:id/realign', async (req, res) => {
-    const mode: AlignmentRequestMode =
-      req.body?.mode === 'audio_direct' ? 'audio_direct' : 'asr';
-    const updated = await queue.enqueueRealign(req.params.id, mode);
+    const parsed = RealignSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.flatten() });
+      return;
+    }
+    const mode: AlignmentRequestMode = parsed.data.mode ?? 'asr';
+    const updated = await queue.enqueueRealign(req.params.id, mode, parsed.data.aiNote);
     if (!updated) {
       res.status(404).json({ error: 'Hymn not found.' });
       return;

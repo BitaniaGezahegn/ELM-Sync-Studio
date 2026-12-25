@@ -97,6 +97,7 @@ export default function App() {
     title: string;
     artist: string;
     rawLyrics: string;
+    aiNote?: string;
     includeMusicSymbols: boolean;
     released: boolean;
   }) => {
@@ -113,6 +114,7 @@ export default function App() {
       includeMusicSymbols: boolean;
       released: boolean;
       rawLyrics: string;
+      aiNote: string;
       lines: SyncedLine[];
       globalOffsetMs: number;
       status: HymnItem['status'];
@@ -135,8 +137,13 @@ export default function App() {
     setToast(`Marked ${updated.length} mezmur(s) as Released`);
   };
 
-  const handleRealign = async (id: string, mode: 'asr' | 'audio_direct') => {
-    await realignHymn(id, mode);
+  const handleRealign = async (
+    id: string,
+    mode: 'asr' | 'audio_direct',
+    aiNote?: string
+  ) => {
+    const updated = await realignHymn(id, mode, aiNote);
+    setHymns((prev) => prev.map((h) => (h.id === id ? updated : h)));
     setToast(
       mode === 'audio_direct'
         ? 'Queued Audio-Assisted Re-align…'

@@ -108,6 +108,7 @@ export class QueueManager extends EventEmitter {
         | 'includeMusicSymbols'
         | 'released'
         | 'rawLyrics'
+        | 'aiNote'
         | 'lines'
         | 'globalOffsetMs'
         | 'status'
@@ -124,10 +125,15 @@ export class QueueManager extends EventEmitter {
         : patch.released
           ? { released: true, releasedAt: prev.releasedAt ?? now }
           : { released: false, releasedAt: undefined };
+    const aiNotePatch: Partial<Pick<HymnItem, 'aiNote'>> =
+      patch.aiNote === undefined
+        ? {}
+        : { aiNote: patch.aiNote.trim() || undefined };
     const updated: HymnItem = {
       ...prev,
       ...patch,
       ...releasePatch,
+      ...aiNotePatch,
       updatedAt: now,
     };
     this.hymns[idx] = updated;
@@ -162,7 +168,8 @@ export class QueueManager extends EventEmitter {
 
   async enqueueRealign(
     id: string,
-    mode: AlignmentRequestMode = 'asr'
+    mode: AlignmentRequestMode = 'asr',
+    aiNote?: string
   ): Promise<HymnItem | null> {
     const idx = this.hymns.findIndex((h) => h.id === id);
     if (idx === -1) return null;
@@ -171,8 +178,11 @@ export class QueueManager extends EventEmitter {
       this.activeJob.controller.abort(new CancelledError('Restarted by user'));
     }
     this.pendingModes.set(id, mode);
+    const nextAiNote =
+      aiNote === undefined ? this.hymns[idx].aiNote : aiNote.trim() || undefined;
     const updated: HymnItem = {
       ...this.hymns[idx],
+      aiNote: nextAiNote,
       status: 'queued',
       errorMessage: undefined,
       updatedAt: new Date().toISOString(),
@@ -449,6 +459,7 @@ export class QueueManager extends EventEmitter {
           transcript: mode === 'asr' ? transcript : undefined,
           audioFilePath: mode === 'audio_direct' ? audioPath : undefined,
           audioMimeType: current.audioMimeType,
+          aiNote: current.aiNote,
           signal,
           onRetry: (u) => this.countdownRetry(hymnId, jobId, signal, u),
           onRetryResume: (attempt, max) => {

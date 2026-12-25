@@ -56,6 +56,7 @@ export async function uploadHymn(params: {
   title: string;
   artist: string;
   rawLyrics: string;
+  aiNote?: string;
   includeMusicSymbols: boolean;
   released?: boolean;
 }): Promise<HymnItem> {
@@ -64,6 +65,9 @@ export async function uploadHymn(params: {
   form.append('title', params.title);
   form.append('artist', params.artist);
   form.append('rawLyrics', params.rawLyrics);
+  if (params.aiNote?.trim()) {
+    form.append('aiNote', params.aiNote.trim());
+  }
   form.append('includeMusicSymbols', String(params.includeMusicSymbols));
   if (params.released !== undefined) {
     form.append('released', String(params.released));
@@ -88,6 +92,7 @@ export async function patchHymn(
     includeMusicSymbols: boolean;
     released: boolean;
     rawLyrics: string;
+    aiNote: string;
     lines: SyncedLine[];
     globalOffsetMs: number;
     status: HymnItem['status'];
@@ -143,12 +148,17 @@ export async function bulkSetReleased(
 
 export async function realignHymn(
   id: string,
-  mode: 'asr' | 'audio_direct'
+  mode: 'asr' | 'audio_direct',
+  aiNote?: string
 ): Promise<HymnItem> {
+  const payload: { mode: 'asr' | 'audio_direct'; aiNote?: string } = { mode };
+  if (aiNote !== undefined) {
+    payload.aiNote = aiNote;
+  }
   const res = await fetch(`/api/hymns/${id}/realign`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error('Failed to enqueue re-alignment');
   return res.json();

@@ -1,6 +1,7 @@
 import { FileAudio, Rocket, Sparkles, Upload, X } from 'lucide-react';
 import { useEffect, useState, type DragEvent } from 'react';
 import type { AppConfig, MarkerRules } from '../../../shared/types.js';
+import { AiNoteComposer } from './AiNoteComposer.js';
 import { LyricsEditorPanel } from './LyricsEditorPanel.js';
 
 interface AddHymnModalProps {
@@ -15,6 +16,7 @@ interface AddHymnModalProps {
     title: string;
     artist: string;
     rawLyrics: string;
+    aiNote?: string;
     includeMusicSymbols: boolean;
     released: boolean;
   }) => Promise<void>;
@@ -45,6 +47,7 @@ export function AddHymnModal({
   const [title, setTitle] = useState('');
   const [artist, setArtist] = useState('');
   const [rawLyrics, setRawLyrics] = useState('');
+  const [aiNote, setAiNote] = useState('');
   const [includeMusicSymbols, setIncludeMusicSymbols] = useState(
     defaultIncludeMusicSymbols
   );
@@ -90,6 +93,7 @@ export function AddHymnModal({
         title: title.trim() || splitTitleArtist(audioFile.name).title,
         artist: artist.trim(),
         rawLyrics,
+        aiNote: aiNote.trim() || undefined,
         includeMusicSymbols,
         released,
       });
@@ -97,6 +101,7 @@ export function AddHymnModal({
       setTitle('');
       setArtist('');
       setRawLyrics('');
+      setAiNote('');
       setReleased(false);
       setOcrTitleSuggestion(null);
       onClose();
@@ -277,6 +282,8 @@ export function AddHymnModal({
               </span>
             </div>
           )}
+
+          <AiNoteComposer value={aiNote} onChange={setAiNote} compact />
 
           {error && (
             <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-800 rounded-lg px-3 py-2">

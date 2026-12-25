@@ -91,6 +91,7 @@ export interface HymnItem {
   audioSha256: string;
   audioDurationMs: number;
   rawLyrics: string;
+  aiNote?: string;
   status: HymnStatus;
   errorMessage?: string;
   lines: SyncedLine[];

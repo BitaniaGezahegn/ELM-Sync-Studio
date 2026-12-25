@@ -1,5 +1,9 @@
 import { ThinkingLevel, Type, type GoogleGenAI, type Schema } from '@google/genai';
 import { z } from 'zod';
+import {
+  hasLongerLinesInstruction,
+  resolveEffectiveMaxWords,
+} from '../../shared/aiPresets.js';
 import { formatParsedLyricsForPrompt } from '../../shared/lyricParser.js';
 import { postProcessAlignedLines } from '../../shared/postProcessor.js';
 import type {
@@ -109,15 +113,34 @@ function buildAlignmentPrompt(params: {
   maxWordsPerLine: number;
   pauseSplitThresholdMs: number;
   compactAsr?: string;
+  aiNote?: string;
 }): string {
   const durationSec = (params.audioDurationMs / 1000).toFixed(2);
   const hasCanonicalLyrics = params.parsedLyrics.sequence.length > 0;
+  const trimmedNote = params.aiNote?.trim();
+  const allowLongerLines = hasLongerLinesInstruction(trimmedNote);
+  const effectiveMaxWords = resolveEffectiveMaxWords(
+    params.maxWordsPerLine,
+    trimmedNote
+  );
+
+  const noteSection = trimmedNote
+    ? `\nUSER INSTRUCTIONS FOR THIS ALIGNMENT (HIGHEST PRIORITY — follow these carefully alongside spelling and timestamp accuracy):\n${trimmedNote}\n`
+    : '';
 
   const sourceSection = params.compactAsr
     ? `COMPACT ASR WORD TIMELINE ([sec] word, [HOLD Xs] = sustained note/breath, [GAP Xs] = silence):\n${params.compactAsr}`
     : `AUDIO FILE ATTACHED DIRECTLY. Listen carefully across the entire ${durationSec}s track to locate every sung occurrence and exact startSec.`;
 
   if (!hasCanonicalLyrics) {
+    const pacingBlock = allowLongerLines
+      ? `2. PACING-AWARE LINE LENGTH (up to ${effectiveMaxWords} words per line, fuller phrases preferred):
+   - Every output line MUST contain 1 to ${effectiveMaxWords} words. Never break a single word in half.
+   - Prefer fuller poetic phrases rather than splitting aggressively into short 1–3 word chunks; only split when a phrase clearly ends or there is a major musical pause.`
+      : `2. PACING-AWARE LINE SPLITTING (1 to ${effectiveMaxWords} words per line, ~2–4s rhythm):
+   - Every output line MUST contain 1 to ${effectiveMaxWords} words. Never break a single word in half.
+   - Split at [HOLD ...], [GAP ...], and natural poetic phrase boundaries into balanced 1–4 word lines (~2–4 seconds each).`;
+
     return `You are transcribing and synchronizing an Ethiopian Orthodox Tewahedo mezmur for an ELM lyrics player.
 No written lyric sheet was provided, so you must produce clean, accurate Amharic/Ge'ez lines from the ${params.compactAsr ? 'ASR timeline' : 'audio'}.
 
@@ -131,17 +154,24 @@ STRICT AUTO-TRANSCRIBE & PACING RULES:
    - Emit a SEPARATE timestamped line for EVERY sung phrase or repetition actually heard.
    - Clean up obvious ASR spacing splits or garbled punctuation into natural, readable Amharic/Ge'ez words.
    - If you recognize a recurring chorus/refrain sung multiple times, set isChorus=true on those chorus lines.
-2. PACING-AWARE LINE SPLITTING (1 to ${params.maxWordsPerLine} words per line, ~2–4s rhythm):
-   - Every output line MUST contain 1 to ${params.maxWordsPerLine} words. Never break a single word in half.
-   - Split at [HOLD ...], [GAP ...], and natural poetic phrase boundaries into balanced 1–4 word lines (~2–4 seconds each).
+${pacingBlock}
 3. TIMESTAMPS & CONFIDENCE:
    - startSec must match the exact moment the first word of that line begins to be sung, strictly monotonic across lines and within [0, ${durationSec}].
    - Use confidence="medium" for standard ASR-derived lines (no canonical sheet), "high" only when completely clear, and "low" when indistinct.
-
+${noteSection}
 Return strict JSON matching the schema.`;
   }
 
   const structuredLyrics = formatParsedLyricsForPrompt(params.parsedLyrics);
+  const canonicalPacingBlock = allowLongerLines
+    ? `3. PACING-AWARE LINE LENGTH (up to ${effectiveMaxWords} words per line, fuller phrases preferred):
+   - Every output line MUST contain 1 to ${effectiveMaxWords} words. Never break a single word in half.
+   - Respect the user's preference for longer/fuller lines below: keep natural poetic input lines intact (do NOT aggressively split 4–${effectiveMaxWords} word lines into tiny 1–3 word chunks) unless a phrase exceeds ${effectiveMaxWords} words or has a very long musical break.`
+    : `3. PACING-AWARE LINE SPLITTING (1 to ${effectiveMaxWords} words per line, ~2–4s rhythm):
+   - Every output line MUST contain 1 to ${effectiveMaxWords} words. Never break a single word in half.
+   - CRITICAL PACING RULE: Do NOT leave a 4–6 word input line unsplit just because it has <= ${effectiveMaxWords} words!
+     * If a poetic input line spans >= 4.5 seconds total OR has a [HOLD ...] or [GAP ...] cue mid-line (after 1–3 words), SPLIT it cleanly into two balanced 1–3 word sub-lines at the [HOLD]/[GAP] or natural Amharic half-line boundary, giving each sub-line its own exact startSec (e.g. "በስምህ ታምኛለሁ" + "እንዳትተወኝ", "ፀጥታዬ ነህ ጌታ" + "ሰላም ዕረፍቴ").
+     * Conversely, if a 2–4 word input line is sung crisply in < 4.2 seconds (e.g. "ፈተናው ወጅብ ቢበዛ"), keep it together as ONE line rather than over-splitting.`;
 
   return `You are synchronizing an Ethiopian Orthodox Tewahedo mezmur for an ELM lyrics player.
 
@@ -160,15 +190,11 @@ STRICT ALIGNMENT & PACING RULES:
 2. SPELLING LOCK & AD-LIBS:
    - Every line MUST use the EXACT canonical Amharic/Ge'ez Fidel spelling from the canonical lyrics above (never invent alternate homophone spellings like ሀ/ሐ/ኀ, ሰ/ሠ, አ/ዐ, ጸ/ፀ; use ASR strictly as phonetic timing evidence).
    - If the singer/choir sings an intro, outro, or ad-lib phrase that does not appear anywhere on the canonical lyric sheet, include it with confidence="low" and note="unsheeted vocal phrase".
-3. PACING-AWARE LINE SPLITTING (1 to ${params.maxWordsPerLine} words per line, ~2–4s rhythm):
-   - Every output line MUST contain 1 to ${params.maxWordsPerLine} words. Never break a single word in half.
-   - CRITICAL PACING RULE: Do NOT leave a 4–6 word input line unsplit just because it has <= ${params.maxWordsPerLine} words!
-     * If a poetic input line spans >= 4.5 seconds total OR has a [HOLD ...] or [GAP ...] cue mid-line (after 1–3 words), SPLIT it cleanly into two balanced 1–3 word sub-lines at the [HOLD]/[GAP] or natural Amharic half-line boundary, giving each sub-line its own exact startSec (e.g. "በስምህ ታምኛለሁ" + "እንዳትተወኝ", "ፀጥታዬ ነህ ጌታ" + "ሰላም ዕረፍቴ").
-     * Conversely, if a 2–4 word input line is sung crisply in < 4.2 seconds (e.g. "ፈተናው ወጅብ ቢበዛ"), keep it together as ONE line rather than over-splitting.
+${canonicalPacingBlock}
 4. TIMESTAMPS & CONFIDENCE:
    - startSec must match the exact moment the first word of that line begins to be sung, strictly monotonic across lines and within [0, ${durationSec}].
    - Use confidence="high" for crisp matches, "medium" for noisy/inferred splits or repeats, "low" for weak ASR matches or unsheeted vocal phrases.
-
+${noteSection}
 Return strict JSON matching the schema.`;
 }
 
@@ -184,6 +210,7 @@ export interface AlignHymnOptions {
   transcript?: CachedAsrTranscript;
   audioFilePath?: string;
   audioMimeType?: string;
+  aiNote?: string;
   aiClient?: GoogleGenAI;
   signal?: AbortSignal;
   onRetry?: (update: RetryStatusUpdate) => void;
@@ -195,6 +222,10 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
   throwIfAborted(signal);
   const ai = options.aiClient ?? getGenAIClient();
   const isDirectAudio = !options.transcript;
+  const effectiveMaxWords = resolveEffectiveMaxWords(
+    options.maxWordsPerLine,
+    options.aiNote
+  );
 
   if (isDirectAudio && !options.audioFilePath) {
     throw new Error('Either transcript or audioFilePath must be provided for alignment.');
@@ -214,6 +245,7 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
         maxWordsPerLine: options.maxWordsPerLine,
         pauseSplitThresholdMs: options.pauseSplitThresholdMs,
         compactAsr,
+        aiNote: options.aiNote,
       });
     } else {
       const mimeType =
@@ -229,6 +261,7 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
         audioDurationMs: options.audioDurationMs,
         maxWordsPerLine: options.maxWordsPerLine,
         pauseSplitThresholdMs: options.pauseSplitThresholdMs,
+        aiNote: options.aiNote,
       });
 
       contents = [
@@ -285,7 +318,7 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
     return postProcessAlignedLines(rawLines, {
       parsedLyrics: options.parsedLyrics,
       audioDurationMs: options.audioDurationMs || options.transcript?.audioDurationMs || 0,
-      maxWordsPerLine: options.maxWordsPerLine,
+      maxWordsPerLine: effectiveMaxWords,
       interludeTag: options.interludeTag,
       interludeGapThresholdMs: options.interludeGapThresholdMs,
     });
