@@ -88,6 +88,7 @@ export function SyncStudio({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const editInputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
@@ -151,10 +152,54 @@ export function SyncStudio({
 
   useEffect(() => {
     if (!isPlaying || activeLineIdx < 0) return;
-    const line = hymn.lines[activeLineIdx];
-    const el = line ? rowRefs.current[line.id] : null;
-    el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  }, [activeLineIdx, isPlaying, hymn.lines]);
+    const container = listScrollRef.current;
+    const activeLine = hymn.lines[activeLineIdx];
+    const activeEl = activeLine ? rowRefs.current[activeLine.id] : null;
+    if (!container || !activeEl) return;
+
+    // Include the next visible line (N+1) below the active line when scrolling
+    let nextEl: HTMLDivElement | null = null;
+    for (let i = activeLineIdx + 1; i < hymn.lines.length; i++) {
+      const candidate = hymn.lines[i];
+      if (
+        flaggedOnly &&
+        candidate.confidence === 'high' &&
+        !candidate.spellingRestored
+      ) {
+        continue;
+      }
+      const el = rowRefs.current[candidate.id];
+      if (el) {
+        nextEl = el;
+        break;
+      }
+    }
+
+    const containerRect = container.getBoundingClientRect();
+    const activeRect = activeEl.getBoundingClientRect();
+    const activeTop = activeRect.top - containerRect.top + container.scrollTop;
+    const bottomEl = nextEl ?? activeEl;
+    const bottomRect = bottomEl.getBoundingClientRect();
+    const targetBottom = bottomRect.bottom - containerRect.top + container.scrollTop;
+
+    const topPad = 8;
+    const bottomPad = 12;
+    const viewTop = container.scrollTop;
+    const viewBottom = viewTop + container.clientHeight;
+
+    let nextScrollTop: number | null = null;
+    if (activeTop < viewTop + topPad) {
+      nextScrollTop = Math.max(0, activeTop - topPad);
+    } else if (targetBottom + bottomPad > viewBottom) {
+      const desired = targetBottom + bottomPad - container.clientHeight;
+      // On very short viewports, never push the active line (N) off the top edge
+      nextScrollTop = Math.max(0, Math.min(desired, activeTop - topPad));
+    }
+
+    if (nextScrollTop !== null && Math.abs(nextScrollTop - viewTop) > 1) {
+      container.scrollTo({ top: nextScrollTop, behavior: 'smooth' });
+    }
+  }, [activeLineIdx, isPlaying, hymn.lines, flaggedOnly]);
 
   const flaggedIndices = useMemo(
     () =>
@@ -710,7 +755,10 @@ export function SyncStudio({
 
       {/* Main Editor & Optional LRC Preview Split */}
       <div className="flex-1 flex min-h-0 relative">
-        <div className="flex-1 overflow-y-auto p-2.5 sm:p-4 space-y-1.5">
+        <div
+          ref={listScrollRef}
+          className="flex-1 overflow-y-auto p-2.5 sm:p-4 space-y-1.5"
+        >
           {isBusy ? (
             <div className="h-full flex flex-col items-center justify-center text-slate-400 space-y-3 px-4 text-center">
               <Loader2 className="w-7 h-7 animate-spin text-amber-400" />
