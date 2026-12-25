@@ -1,5 +1,6 @@
 import type {
   AppConfig,
+  AppVersionInfo,
   HymnItem,
   MarkerRules,
   ParsedLyrics,
@@ -11,6 +12,16 @@ import type {
 export interface HymnsListResponse {
   hymns: HymnItem[];
   runtime: QueueRuntimeStatus;
+}
+
+export async function fetchAppVersion(): Promise<AppVersionInfo> {
+  const res = await fetch('/api/health', { cache: 'no-store' });
+  if (!res.ok) throw new Error('Failed to load app version');
+  const data = (await res.json()) as { version?: string; commit?: string };
+  return {
+    version: data.version || __APP_VERSION__,
+    commit: data.commit,
+  };
 }
 
 export async function fetchHymns(): Promise<HymnsListResponse> {

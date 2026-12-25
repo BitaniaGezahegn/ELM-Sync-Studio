@@ -119,3 +119,8 @@ export type SseEventPayload =
   | { type: 'hymn_deleted'; id: string }
   | { type: 'runtime_status'; runtime: QueueRuntimeStatus }
   | { type: 'config_updated'; config: AppConfig };
+
+export interface AppVersionInfo {
+  version: string;
+  commit?: string;
+}

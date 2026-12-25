@@ -9,6 +9,7 @@ import { createEventsRouter } from './routes/events.js';
 import { createHymnsRouter } from './routes/hymns.js';
 import { isR2Enabled } from './storage/r2.js';
 import { ensureWorkspaceDirs } from './store.js';
+import { getAppVersionInfo } from './version.js';
 
 loadEnv();
 
@@ -21,9 +22,12 @@ export async function createApp() {
   app.use(express.json({ limit: '5mb' }));
 
   app.get('/api/health', (_req, res) => {
+    const versionInfo = getAppVersionInfo();
     res.json({
       ok: true,
       service: 'elm-mezmur-sync-studio',
+      version: versionInfo.version,
+      commit: versionInfo.commit,
       node: process.version,
       hasApiKey: Boolean(process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY),
       storage: isR2Enabled() ? 'r2' : 'local',

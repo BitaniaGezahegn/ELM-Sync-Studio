@@ -1,7 +1,8 @@
-import { Menu, Plus, Settings } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Menu, Plus, RefreshCw, Settings } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   AppConfig,
+  AppVersionInfo,
   HymnItem,
   QueueRuntimeStatus,
   SyncedLine,
@@ -11,6 +12,7 @@ import {
   bulkSetReleased,
   cancelHymn,
   deleteHymn,
+  fetchAppVersion,
   fetchConfig,
   fetchHymns,
   patchHymn,
@@ -34,12 +36,40 @@ export default function App() {
     message: 'Idle',
     waitSecondsRemaining: 0,
   });
+  const [versionInfo, setVersionInfo] = useState<AppVersionInfo>({
+    version: __APP_VERSION__,
+  });
+  const [updateAvailable, setUpdateAvailable] = useState<AppVersionInfo | null>(null);
+  const initialCommitRef = useRef<string | undefined>(undefined);
   const [addOpen, setAddOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileQueueOpen, setMobileQueueOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
+    const checkVersion = () => {
+      void fetchAppVersion()
+        .then((latest) => {
+          if (!initialCommitRef.current && latest.commit) {
+            initialCommitRef.current = latest.commit;
+          }
+          const versionChanged = latest.version !== __APP_VERSION__;
+          const commitChanged = Boolean(
+            initialCommitRef.current &&
+              latest.commit &&
+              latest.commit !== initialCommitRef.current
+          );
+          if (versionChanged || commitChanged) {
+            setUpdateAvailable(latest);
+          } else {
+            setVersionInfo(latest);
+          }
+        })
+        .catch(() => {
+          // Ignore transient health check failures
+        });
+    };
+
     void Promise.all([fetchHymns(), fetchConfig()])
       .then(([hymnsRes, cfg]) => {
         setHymns(hymnsRes.hymns);
@@ -53,7 +83,17 @@ export default function App() {
         setToast(err instanceof Error ? err.message : 'Failed to load workspace');
       });
 
-    return subscribeQueueEvents((evt) => {
+    checkVersion();
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        checkVersion();
+      }
+    };
+    window.addEventListener('focus', checkVersion);
+    document.addEventListener('visibilitychange', onVisible);
+
+    const unsubscribe = subscribeQueueEvents((evt) => {
       if (evt.type === 'queue_snapshot') {
         setHymns(evt.hymns);
         setRuntime(evt.runtime);
@@ -73,6 +113,12 @@ export default function App() {
         setConfig(evt.config);
       }
     });
+
+    return () => {
+      window.removeEventListener('focus', checkVersion);
+      document.removeEventListener('visibilitychange', onVisible);
+      unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -213,8 +259,13 @@ export default function App() {
             <div className="text-xs font-semibold text-slate-100 truncate">
               {selectedHymn ? selectedHymn.title : 'ELM Sync Studio'}
             </div>
-            {runtime.stage !== 'idle' && (
+            {runtime.stage !== 'idle' ? (
               <div className="text-[10px] text-sky-300 truncate">{runtime.message}</div>
+            ) : (
+              <div className="text-[10px] text-slate-500 font-mono truncate">
+                v{versionInfo.version}
+                {versionInfo.commit ? ` · ${versionInfo.commit}` : ''}
+              </div>
             )}
           </div>
         </div>
@@ -245,6 +296,7 @@ export default function App() {
           hymns={hymns}
           selectedId={selectedId}
           runtime={runtime}
+          versionInfo={versionInfo}
           onSelect={setSelectedId}
           onOpenAdd={() => setAddOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
@@ -268,6 +320,7 @@ export default function App() {
               hymns={hymns}
               selectedId={selectedId}
               runtime={runtime}
+              versionInfo={versionInfo}
               onSelect={(id) => {
                 setSelectedId(id);
                 setMobileQueueOpen(false);
@@ -342,9 +395,22 @@ export default function App() {
       <SettingsDrawer
         open={settingsOpen}
         config={config}
+        versionInfo={versionInfo}
         onClose={() => setSettingsOpen(false)}
         onSave={handleSaveConfig}
       />
+
+      {updateAvailable && (
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="fixed bottom-12 left-4 z-50 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs shadow-lg inline-flex items-center gap-1.5 transition"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          New version v{updateAvailable.version}
+          {updateAvailable.commit ? ` · ${updateAvailable.commit}` : ''} — Refresh
+        </button>
+      )}
 
       {toast && (
         <div className="fixed bottom-12 right-5 z-50 px-4 py-2 rounded-lg bg-slate-800 border border-amber-500/50 text-xs text-amber-200 shadow-lg">

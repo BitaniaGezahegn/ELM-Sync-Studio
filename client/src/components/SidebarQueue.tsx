@@ -15,12 +15,18 @@ import {
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import type { HymnItem, HymnStatus, QueueRuntimeStatus } from '../../../shared/types.js';
+import type {
+  AppVersionInfo,
+  HymnItem,
+  HymnStatus,
+  QueueRuntimeStatus,
+} from '../../../shared/types.js';
 
 interface SidebarQueueProps {
   hymns: HymnItem[];
   selectedId: string | null;
   runtime: QueueRuntimeStatus;
+  versionInfo: AppVersionInfo;
   onSelect: (id: string) => void;
   onOpenAdd: () => void;
   onOpenSettings: () => void;
@@ -88,6 +94,7 @@ export function SidebarQueue({
   hymns,
   selectedId,
   runtime,
+  versionInfo,
   onSelect,
   onOpenAdd,
   onOpenSettings,
@@ -134,6 +141,7 @@ export function SidebarQueue({
   const syncedCount = hymns.filter(
     (h) => (h.status === 'ready' || h.status === 'needs_review') && h.lines.length > 0
   ).length;
+  const versionLabel = `v${versionInfo.version}${versionInfo.commit ? ` · ${versionInfo.commit}` : ''}`;
 
   return (
     <aside className="w-full lg:w-80 shrink-0 border-r border-slate-800 bg-slate-900/95 lg:bg-slate-900/70 flex flex-col h-full">
@@ -149,8 +157,11 @@ export function SidebarQueue({
               <h1 className="text-sm font-semibold text-slate-100 truncate">
                 ELM Sync Studio
               </h1>
-              <p className="text-[11px] text-slate-400 truncate">
-                Orthodox Mezmur LRC
+              <p
+                className="text-[11px] text-slate-400 truncate font-mono"
+                title={`App version ${versionLabel}`}
+              >
+                {versionLabel}
               </p>
             </div>
           </div>

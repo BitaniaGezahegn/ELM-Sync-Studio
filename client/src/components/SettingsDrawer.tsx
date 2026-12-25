@@ -6,12 +6,17 @@ import {
   parseRawLyrics,
   type SimplePatternMode,
 } from '../../../shared/lyricParser.js';
-import type { AppConfig, ParsedLyrics } from '../../../shared/types.js';
+import type {
+  AppConfig,
+  AppVersionInfo,
+  ParsedLyrics,
+} from '../../../shared/types.js';
 import { ParsedStructureView } from './ParsedStructureView.js';
 
 interface SettingsDrawerProps {
   open: boolean;
   config: AppConfig | null;
+  versionInfo: AppVersionInfo;
   onClose: () => void;
   onSave: (config: AppConfig) => Promise<void>;
 }
@@ -45,6 +50,7 @@ const STRIP_NOISE_PRESETS: Array<{ label: string; pattern: string }> = [
 export function SettingsDrawer({
   open,
   config,
+  versionInfo,
   onClose,
   onSave,
 }: SettingsDrawerProps) {
@@ -138,8 +144,12 @@ export function SettingsDrawer({
             <h2 className="text-base font-semibold text-slate-100">
               Studio Settings &amp; Marker Rules
             </h2>
-            <p className="text-xs text-slate-400">
-              Saved locally in ./workspace/config.json
+            <p className="text-xs text-slate-400 flex items-center gap-2">
+              <span>Saved locally in ./workspace/config.json</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-amber-300">
+                v{versionInfo.version}
+                {versionInfo.commit ? ` · ${versionInfo.commit}` : ''}
+              </span>
             </p>
           </div>
           <button
