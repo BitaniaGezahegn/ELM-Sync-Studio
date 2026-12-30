@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { computeLinesStats } from '../../../shared/alignmentHistory.js';
-import { formatTimestampMs } from '../../../shared/lrcFormatter.js';
+import { computeEffectiveTimestampMs, formatTimestampMs } from '../../../shared/lrcFormatter.js';
 import type { AlignmentSnapshot, HymnItem } from '../../../shared/types.js';
 
 interface HistoryDrawerProps {
@@ -158,6 +158,12 @@ export function HistoryDrawer({
                   {hymn.globalOffsetMs}ms
                 </span>
               )}
+              {(hymn.driftMs ?? 0) !== 0 && (
+                <span className="px-2 py-0.5 rounded bg-slate-950/70 border border-slate-700/80 font-mono text-cyan-300">
+                  drift {(hymn.driftMs ?? 0) > 0 ? '+' : ''}
+                  {hymn.driftMs}ms
+                </span>
+              )}
             </div>
 
             {hymn.lastAlignmentAiNote && (
@@ -298,7 +304,13 @@ export function HistoryDrawer({
                             className="flex items-start gap-2 text-slate-200"
                           >
                             <span className="text-amber-300/90 shrink-0">
-                              {formatTimestampMs(Math.max(0, line.startMs + snap.globalOffsetMs))}
+                              {formatTimestampMs(
+                                computeEffectiveTimestampMs(line.startMs, {
+                                  globalOffsetMs: snap.globalOffsetMs,
+                                  driftMs: snap.driftMs,
+                                  durationMs: hymn.audioDurationMs,
+                                })
+                              )}
                             </span>
                             <span className="flex-1 break-words font-sans">
                               {line.text}

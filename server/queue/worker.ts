@@ -51,7 +51,7 @@ export class QueueManager extends EventEmitter {
   private activeJob: { hymnId: string; jobId: number; controller: AbortController } | null =
     null;
   private nextJobId = 1;
-  private lastGeminiCallAt = 0;
+  private lastModelCallAt = new Map<string, number>();
   private runtime: QueueRuntimeStatus = {
     activeHymnId: null,
     stage: 'idle',
@@ -122,6 +122,7 @@ export class QueueManager extends EventEmitter {
         | 'aiNote'
         | 'lines'
         | 'globalOffsetMs'
+        | 'driftMs'
         | 'status'
       >
     >
@@ -251,6 +252,7 @@ export class QueueManager extends EventEmitter {
         aiNote: current.lastAlignmentAiNote ?? current.aiNote,
         lines: current.lines,
         globalOffsetMs: current.globalOffsetMs,
+        driftMs: current.driftMs,
         status: current.status,
         reason: 'before_restore',
       });
@@ -261,6 +263,7 @@ export class QueueManager extends EventEmitter {
       ...current,
       lines: target.lines.map((line) => ({ ...line })),
       globalOffsetMs: target.globalOffsetMs,
+      driftMs: target.driftMs,
       status: target.status,
       errorMessage: undefined,
       lastAlignmentMode: target.mode,
@@ -369,8 +372,8 @@ export class QueueManager extends EventEmitter {
     this.emitSse({ type: 'runtime_status', runtime: status });
   }
 
-  private async persist(): Promise<void> {
-    await saveQueue({ hymns: this.hymns });
+  private async persist(awaitRemote = true): Promise<void> {
+    await saveQueue({ hymns: this.hymns }, { awaitRemote });
   }
 
   private isJobActive(jobId: number, signal: AbortSignal): boolean {
@@ -380,12 +383,14 @@ export class QueueManager extends EventEmitter {
   private async enforceCooldown(
     hymnId: string,
     jobId: number,
-    signal: AbortSignal
+    signal: AbortSignal,
+    modelKey: string = this.config.alignerModel
   ): Promise<void> {
     throwIfAborted(signal);
     const delayMs = this.config.rateLimitDelayMs;
-    if (delayMs <= 0 || this.lastGeminiCallAt === 0) return;
-    const elapsed = Date.now() - this.lastGeminiCallAt;
+    const lastAt = this.lastModelCallAt.get(modelKey) ?? 0;
+    if (delayMs <= 0 || lastAt === 0) return;
+    const elapsed = Date.now() - lastAt;
     const remaining = delayMs - elapsed;
     if (remaining <= 0) return;
 
@@ -495,16 +500,22 @@ export class QueueManager extends EventEmitter {
       : undefined;
 
     try {
-      const audioPath = await raceWithAbort(
-        ensureAudioFileLocal(current.audioStoredFile),
-        signal
-      );
-      throwIfAborted(signal);
-      if (!audioPath) {
-        throw new Error(
-          `Audio file "${current.audioStoredFile}" was not found locally or in cloud storage.`
+      let audioPath: string | null = null;
+      const requireAudioPath = async (): Promise<string> => {
+        if (audioPath) return audioPath;
+        const resolved = await raceWithAbort(
+          ensureAudioFileLocal(current.audioStoredFile),
+          signal
         );
-      }
+        throwIfAborted(signal);
+        if (!resolved) {
+          throw new Error(
+            `Audio file "${current.audioStoredFile}" was not found locally or in cloud storage.`
+          );
+        }
+        audioPath = resolved;
+        return resolved;
+      };
 
       let transcript;
       if (mode === 'asr') {
@@ -513,8 +524,26 @@ export class QueueManager extends EventEmitter {
           signal
         );
         throwIfAborted(signal);
-        if (!cachedAlready) {
-          await this.enforceCooldown(hymnId, jobId, signal);
+
+        if (cachedAlready) {
+          const cachedAttempt = await raceWithAbort(
+            transcribeAudioWithCache({
+              filePath: '',
+              mimeType: current.audioMimeType,
+              sha256: current.audioSha256,
+              durationMs: current.audioDurationMs,
+              signal,
+            }),
+            signal
+          ).catch(() => null);
+          if (cachedAttempt) {
+            transcript = cachedAttempt.transcript;
+          }
+        }
+
+        if (!transcript) {
+          const ensuredAudio = await requireAudioPath();
+          await this.enforceCooldown(hymnId, jobId, signal, 'gemini-3.5-transcribe');
           if (!this.isJobActive(jobId, signal)) return;
           await this.setHymnStatus(hymnId, 'transcribing');
           if (!this.isJobActive(jobId, signal)) return;
@@ -524,40 +553,43 @@ export class QueueManager extends EventEmitter {
             message: `Transcribing "${current.title}" via Gemini 3.5 Transcribe…`,
             waitSecondsRemaining: 0,
           });
+
+          const asrResult = await raceWithAbort(
+            transcribeAudioWithCache({
+              filePath: ensuredAudio,
+              mimeType: current.audioMimeType,
+              sha256: current.audioSha256,
+              durationMs: current.audioDurationMs,
+              signal,
+              onRetry: (u) => this.countdownRetry(hymnId, jobId, signal, u),
+              onRetryResume: (attempt, max) => {
+                if (!this.isJobActive(jobId, signal)) return;
+                this.clearRetryTimer();
+                this.setRuntime({
+                  activeHymnId: hymnId,
+                  stage: 'transcribing',
+                  message: `Transcribing "${current.title}" (attempt ${attempt}/${max})…`,
+                  waitSecondsRemaining: 0,
+                });
+              },
+            }),
+            signal
+          );
+          throwIfAborted(signal);
+          this.clearRetryTimer();
+          transcript = asrResult.transcript;
+          if (!asrResult.fromCache) {
+            this.lastModelCallAt.set('gemini-3.5-transcribe', Date.now());
+          }
         }
 
-        const asrResult = await raceWithAbort(
-          transcribeAudioWithCache({
-            filePath: audioPath,
-            mimeType: current.audioMimeType,
-            sha256: current.audioSha256,
-            durationMs: current.audioDurationMs,
-            signal,
-            onRetry: (u) => this.countdownRetry(hymnId, jobId, signal, u),
-            onRetryResume: (attempt, max) => {
-              if (!this.isJobActive(jobId, signal)) return;
-              this.clearRetryTimer();
-              this.setRuntime({
-                activeHymnId: hymnId,
-                stage: 'transcribing',
-                message: `Transcribing "${current.title}" (attempt ${attempt}/${max})…`,
-                waitSecondsRemaining: 0,
-              });
-            },
-          }),
-          signal
-        );
-        throwIfAborted(signal);
-        this.clearRetryTimer();
-        transcript = asrResult.transcript;
-        if (!asrResult.fromCache) {
-          this.lastGeminiCallAt = Date.now();
-        }
         if (!this.isJobActive(jobId, signal)) return;
-        await this.patchHymnInternal(hymnId, { asrCached: true });
+        await this.patchHymnInternal(hymnId, { asrCached: true }, false);
+      } else {
+        await requireAudioPath();
       }
 
-      await this.enforceCooldown(hymnId, jobId, signal);
+      await this.enforceCooldown(hymnId, jobId, signal, this.config.alignerModel);
       if (!this.isJobActive(jobId, signal)) return;
       await this.setHymnStatus(hymnId, 'aligning');
       if (!this.isJobActive(jobId, signal)) return;
@@ -572,6 +604,8 @@ export class QueueManager extends EventEmitter {
       });
 
       let activeAlignModel = this.config.alignerModel;
+      const directAudioPath =
+        mode === 'audio_direct' ? await requireAudioPath() : undefined;
       const lines = await raceWithAbort(
         alignHymnLyrics({
           parsedLyrics,
@@ -583,7 +617,7 @@ export class QueueManager extends EventEmitter {
           interludeTag: this.config.interludeTag,
           interludeGapThresholdMs: this.config.interludeGapThresholdMs,
           transcript: mode === 'asr' ? transcript : undefined,
-          audioFilePath: mode === 'audio_direct' ? audioPath : undefined,
+          audioFilePath: directAudioPath,
           audioMimeType: current.audioMimeType,
           aiNote: current.aiNote,
           historyContext,
@@ -620,7 +654,7 @@ export class QueueManager extends EventEmitter {
       if (!this.isJobActive(jobId, signal)) return;
       this.clearRetryTimer();
 
-      this.lastGeminiCallAt = Date.now();
+      this.lastModelCallAt.set(activeAlignModel, Date.now());
       const live = getLive() ?? current;
       const now = new Date().toISOString();
       let nextHistory = live.alignmentHistory;
@@ -633,6 +667,7 @@ export class QueueManager extends EventEmitter {
           aiNote: live.lastAlignmentAiNote,
           lines: live.lines,
           globalOffsetMs: live.globalOffsetMs,
+          driftMs: live.driftMs,
           status: live.status,
           reason: 'before_realign',
         });
@@ -643,6 +678,7 @@ export class QueueManager extends EventEmitter {
         !hasLyrics || lines.some((l) => l.confidence === 'low' || l.spellingRestored);
       await this.patchHymnInternal(hymnId, {
         lines,
+        driftMs: 0,
         status: needsReview ? 'needs_review' : 'ready',
         errorMessage: undefined,
         lastAlignmentMode: mode,
@@ -674,14 +710,16 @@ export class QueueManager extends EventEmitter {
 
   private async setHymnStatus(
     id: string,
-    status: HymnItem['status']
+    status: HymnItem['status'],
+    awaitRemote = status !== 'transcribing' && status !== 'aligning'
   ): Promise<void> {
-    await this.patchHymnInternal(id, { status });
+    await this.patchHymnInternal(id, { status }, awaitRemote);
   }
 
   private async patchHymnInternal(
     id: string,
-    patch: Partial<HymnItem>
+    patch: Partial<HymnItem>,
+    awaitRemote = true
   ): Promise<void> {
     const idx = this.hymns.findIndex((h) => h.id === id);
     if (idx === -1) return;
@@ -691,7 +729,7 @@ export class QueueManager extends EventEmitter {
       updatedAt: new Date().toISOString(),
     };
     this.hymns[idx] = updated;
-    await this.persist();
+    await this.persist(awaitRemote);
     this.emitSse({ type: 'hymn_updated', hymn: updated });
   }
 }

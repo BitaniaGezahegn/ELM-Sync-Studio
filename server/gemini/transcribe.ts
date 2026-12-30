@@ -4,7 +4,12 @@ import path from 'node:path';
 import type { GoogleGenAI } from '@google/genai';
 import type { AsrWord, CachedAsrTranscript } from '../../shared/types.js';
 import { CACHE_DIR, ensureWorkspaceDirs } from '../store.js';
-import { computeFileSha256, inferAudioMimeType, readAudioDurationMs } from '../audioInfo.js';
+import {
+  computeFileSha256,
+  inferAudioMimeType,
+  normalizeAudioForAsr,
+  readAudioDurationMs,
+} from '../audioInfo.js';
 import {
   isR2Enabled,
   r2GetText,
@@ -240,71 +245,76 @@ export async function transcribeAudioWithCache(
   }
 
   const ai = options.aiClient ?? getGenAIClient();
-  const mimeType = options.mimeType ?? inferAudioMimeType(options.filePath);
-
-  const uploaded = await withRateLimitRetry(
-    () => uploadAudioAndWait(ai, options.filePath, mimeType, signal),
-    { onRetry: options.onRetry, onRetryResume: options.onRetryResume, signal }
-  );
+  const baseMimeType = options.mimeType ?? inferAudioMimeType(options.filePath);
+  const prepared = await normalizeAudioForAsr(options.filePath, baseMimeType);
 
   try {
-    throwIfAborted(signal);
-    const interaction = await withRateLimitRetry(
-      () =>
-        ai.interactions.create(
-          {
-            model: TRANSCRIBE_MODEL,
-            store: false,
-            input: [
-              {
-                type: 'audio',
-                uri: uploaded.uri!,
-                mime_type: (uploaded.mimeType ?? mimeType) as never,
-              },
-            ],
-            generation_config: {
-              transcription_config: {
-                language_codes: ['am-ET'],
-                mode: {
-                  type: 'verbatim',
-                  timestamp_granularities: ['word'],
+    const uploaded = await withRateLimitRetry(
+      () => uploadAudioAndWait(ai, prepared.filePath, prepared.mimeType, signal),
+      { onRetry: options.onRetry, onRetryResume: options.onRetryResume, signal }
+    );
+
+    try {
+      throwIfAborted(signal);
+      const interaction = await withRateLimitRetry(
+        () =>
+          ai.interactions.create(
+            {
+              model: TRANSCRIBE_MODEL,
+              store: false,
+              input: [
+                {
+                  type: 'audio',
+                  uri: uploaded.uri!,
+                  mime_type: (uploaded.mimeType ?? prepared.mimeType) as never,
+                },
+              ],
+              generation_config: {
+                transcription_config: {
+                  language_codes: ['am-ET'],
+                  mode: {
+                    type: 'verbatim',
+                    timestamp_granularities: ['word'],
+                  },
                 },
               },
             },
-          },
-          signal ? { signal } : undefined
-        ),
-      { onRetry: options.onRetry, onRetryResume: options.onRetryResume, signal }
-    );
-    throwIfAborted(signal);
+            signal ? { signal } : undefined
+          ),
+        { onRetry: options.onRetry, onRetryResume: options.onRetryResume, signal }
+      );
+      throwIfAborted(signal);
 
-    const { fullText, words } = extractWordsFromInteraction(interaction);
-    const transcript: CachedAsrTranscript = {
-      audioSha256: sha256,
-      model: TRANSCRIBE_MODEL,
-      audioDurationMs: durationMs,
-      fullText,
-      words,
-      createdAt: new Date().toISOString(),
-    };
+      const { fullText, words } = extractWordsFromInteraction(interaction);
+      const transcript: CachedAsrTranscript = {
+        audioSha256: sha256,
+        model: TRANSCRIBE_MODEL,
+        audioDurationMs: durationMs,
+        fullText,
+        words,
+        createdAt: new Date().toISOString(),
+      };
 
-    const cachePath = getAsrCachePath(sha256);
-    const serialized = JSON.stringify(transcript, null, 2);
-    await fs.writeFile(cachePath, serialized, 'utf8');
-    if (isR2Enabled()) {
-      await r2PutText(`cache/${sha256}.asr.json`, serialized).catch(() => {
-        // Best-effort remote cache upload
-      });
-    }
-    return { transcript, fromCache: false };
-  } finally {
-    if (uploaded.name) {
-      const cleanup = ai.files.delete({ name: uploaded.name }).catch(() => {
-        // Best-effort remote cleanup
-      });
-      if (!signal?.aborted) {
-        await cleanup;
+      const cachePath = getAsrCachePath(sha256);
+      const serialized = JSON.stringify(transcript, null, 2);
+      await fs.writeFile(cachePath, serialized, 'utf8');
+      if (isR2Enabled()) {
+        await r2PutText(`cache/${sha256}.asr.json`, serialized).catch(() => {
+          // Best-effort remote cache upload
+        });
+      }
+      return { transcript, fromCache: false };
+    } finally {
+      if (uploaded.name) {
+        const cleanup = ai.files.delete({ name: uploaded.name }).catch(() => {
+          // Best-effort remote cleanup
+        });
+        if (!signal?.aborted) {
+          await cleanup;
+        }
       }
     }
+  } finally {
+    await prepared.cleanup();
   }
 }

@@ -27,6 +27,9 @@ describe('OpenRouter provider and model catalog', () => {
       isDirectAudio: false,
     });
     expect(asrChain[0]).toBe('gemini-3.8-flash');
+    expect(asrChain.indexOf('gemini-2.5-flash')).toBeLessThan(
+      asrChain.indexOf('gemini-4-hydrogen')
+    );
     expect(asrChain).toContain('openrouter:google/gemma-4-31b-it:free');
     expect(asrChain).toContain('openrouter:openrouter/free');
 

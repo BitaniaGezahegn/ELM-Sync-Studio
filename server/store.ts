@@ -27,9 +27,9 @@ export const DEFAULT_CONFIG: AppConfig = {
     collapseMultiSpaces: true,
     stripEthiopicPunctuation: false,
   },
-  alignerModel: 'gemini-3.8-flash',
+  alignerModel: 'gemini-2.5-flash',
   ocrModel: 'gemini-4-hydrogen',
-  thinkingLevel: 'medium',
+  thinkingLevel: 'low',
   maxWordsPerLine: 6,
   pauseSplitThresholdMs: 900,
   rateLimitDelayMs: 4000,
@@ -147,12 +147,41 @@ export async function loadQueue(): Promise<QueueState> {
 }
 
 let queueWriteChain: Promise<void> = Promise.resolve();
+let latestRemoteQueueJson: string | null = null;
+let remoteQueueSyncInFlight: Promise<void> | null = null;
 
-export function saveQueue(state: QueueState): Promise<void> {
+function flushRemoteQueueSync(): Promise<void> {
+  if (!isR2Enabled()) return Promise.resolve();
+  if (remoteQueueSyncInFlight) return remoteQueueSyncInFlight;
+  remoteQueueSyncInFlight = (async () => {
+    while (latestRemoteQueueJson !== null) {
+      const payload = latestRemoteQueueJson;
+      latestRemoteQueueJson = null;
+      await r2PutText('queue.json', payload);
+    }
+  })().finally(() => {
+    remoteQueueSyncInFlight = null;
+  });
+  return remoteQueueSyncInFlight;
+}
+
+export function saveQueue(
+  state: QueueState,
+  options: { awaitRemote?: boolean } = {}
+): Promise<void> {
+  const awaitRemote = options.awaitRemote ?? true;
   queueWriteChain = queueWriteChain.then(async () => {
     await writeJsonAtomic(QUEUE_PATH, state);
     if (isR2Enabled()) {
-      await r2PutText('queue.json', JSON.stringify(state, null, 2));
+      latestRemoteQueueJson = JSON.stringify(state, null, 2);
+      const syncPromise = flushRemoteQueueSync();
+      if (awaitRemote) {
+        await syncPromise;
+      } else {
+        void syncPromise.catch(() => {
+          // Best-effort background R2 sync for intermediate states
+        });
+      }
     }
   });
   return queueWriteChain;

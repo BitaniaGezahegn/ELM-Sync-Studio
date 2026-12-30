@@ -1,5 +1,11 @@
 FROM node:22-slim
 
+# Install ffmpeg so uploaded audio is normalized to 16kHz mono FLAC before ASR,
+# eliminating VBR MP3 frame/sample-rate drift across 3-7 minute tracks.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg \
+  && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # Copy package manifests first for layer caching

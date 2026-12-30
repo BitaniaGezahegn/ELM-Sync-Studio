@@ -1,5 +1,5 @@
 import { Pause, Play, RotateCcw, RotateCw } from 'lucide-react';
-import { formatTimestampMs } from '../../../shared/lrcFormatter.js';
+import { computeEffectiveTimestampMs, formatTimestampMs } from '../../../shared/lrcFormatter.js';
 import type { SyncedLine } from '../../../shared/types.js';
 
 interface AudioBarProps {
@@ -11,6 +11,7 @@ interface AudioBarProps {
   playbackRate: number;
   lines: SyncedLine[];
   globalOffsetMs: number;
+  driftMs?: number;
   onTogglePlay: () => void;
   onSeekMs: (ms: number) => void;
   onChangeRate: (rate: number) => void;
@@ -28,6 +29,7 @@ export function AudioBar({
   playbackRate,
   lines,
   globalOffsetMs,
+  driftMs = 0,
   onTogglePlay,
   onSeekMs,
   onChangeRate,
@@ -88,7 +90,11 @@ export function AudioBar({
           style={{ width: `${progressPct}%` }}
         />
         {lines.map((line) => {
-          const posMs = Math.max(0, line.startMs + globalOffsetMs);
+          const posMs = computeEffectiveTimestampMs(line.startMs, {
+            globalOffsetMs,
+            driftMs,
+            durationMs,
+          });
           const leftPct = Math.min(100, Math.max(0, (posMs / safeDuration) * 100));
           const color =
             line.confidence === 'low'

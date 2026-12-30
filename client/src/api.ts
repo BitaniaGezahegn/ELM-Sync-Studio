@@ -111,6 +111,7 @@ export async function patchHymn(
     aiNote: string;
     lines: SyncedLine[];
     globalOffsetMs: number;
+    driftMs: number;
     status: HymnItem['status'];
   }>
 ): Promise<HymnItem> {

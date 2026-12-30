@@ -96,6 +96,7 @@ export interface AlignmentSnapshot {
   aiNote?: string;
   lines: SyncedLine[];
   globalOffsetMs: number;
+  driftMs?: number;
   status: 'needs_review' | 'ready';
   lineCount: number;
   flaggedCount: number;
@@ -121,6 +122,7 @@ export interface HymnItem {
   errorMessage?: string;
   lines: SyncedLine[];
   globalOffsetMs: number;
+  driftMs?: number;
   asrCached: boolean;
   lastAlignmentMode?: 'asr' | 'audio_direct';
   lastAlignerModel?: AlignerModel;

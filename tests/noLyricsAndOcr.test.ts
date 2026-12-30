@@ -111,8 +111,8 @@ describe('No-Lyrics auto-transcribe and image OCR lyrics extraction', () => {
   it('falls back across Gemini models when primary alignment model returns 503', async () => {
     expect(buildAlignerModelChain('gemini-3.8-flash').slice(0, 3)).toEqual([
       'gemini-3.8-flash',
-      'gemini-4-hydrogen',
-      'gemini-3.7-flash',
+      'gemini-2.5-flash',
+      'gemini-3.5-flash-lite',
     ]);
 
     const parsed = parseRawLyrics('በስምህ ታምኛለሁ\n', DEFAULT_CONFIG.markerRules);
@@ -159,9 +159,10 @@ describe('No-Lyrics auto-transcribe and image OCR lyrics extraction', () => {
     });
 
     expect(lines).toHaveLength(1);
-    expect(usedModel).toBe('gemini-4-hydrogen');
+    expect(usedModel).toBe('gemini-2.5-flash');
+    expect(mockGenerateContent).toHaveBeenCalledTimes(2);
     expect(fallbacks).toEqual([
-      ['gemini-3.8-flash', 'gemini-4-hydrogen', '503 high demand'],
+      ['gemini-3.8-flash', 'gemini-2.5-flash', '503 high demand'],
     ]);
   });
 });

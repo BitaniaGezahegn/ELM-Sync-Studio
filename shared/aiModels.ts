@@ -7,8 +7,26 @@ export interface AlignerModelOption {
 
 export const GEMINI_ALIGNER_OPTIONS: AlignerModelOption[] = [
   {
+    id: 'gemini-2.5-flash',
+    label: 'Gemini 2.5 Flash (Fast & Stable)',
+    provider: 'gemini',
+    supportsDirectAudio: true,
+  },
+  {
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash Lite (Fastest)',
+    provider: 'gemini',
+    supportsDirectAudio: true,
+  },
+  {
+    id: 'gemini-3.5-flash',
+    label: 'Gemini 3.5 Flash',
+    provider: 'gemini',
+    supportsDirectAudio: true,
+  },
+  {
     id: 'gemini-3.8-flash',
-    label: 'Gemini 3.8 Flash (Best)',
+    label: 'Gemini 3.8 Flash (Direct Audio / Slow)',
     provider: 'gemini',
     supportsDirectAudio: true,
   },
@@ -21,24 +39,6 @@ export const GEMINI_ALIGNER_OPTIONS: AlignerModelOption[] = [
   {
     id: 'gemini-3.7-flash',
     label: 'Gemini 3.7 Flash',
-    provider: 'gemini',
-    supportsDirectAudio: true,
-  },
-  {
-    id: 'gemini-3.5-flash',
-    label: 'Gemini 3.5 Flash',
-    provider: 'gemini',
-    supportsDirectAudio: true,
-  },
-  {
-    id: 'gemini-2.5-flash',
-    label: 'Gemini 2.5 Flash (Stable)',
-    provider: 'gemini',
-    supportsDirectAudio: true,
-  },
-  {
-    id: 'gemini-3.5-flash-lite',
-    label: 'Gemini 3.5 Flash Lite',
     provider: 'gemini',
     supportsDirectAudio: true,
   },

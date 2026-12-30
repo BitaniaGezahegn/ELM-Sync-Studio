@@ -11,7 +11,7 @@ import { buildExportFileName, formatElmLrc } from '../../shared/lrcFormatter.js'
 import type { HymnItem } from '../../shared/types.js';
 import {
   computeFileSha256,
-  inferAudioMimeType,
+  detectAudioMimeType,
   parseTitleArtistFromFileName,
   readAudioDurationMs,
 } from '../audioInfo.js';
@@ -49,6 +49,7 @@ const PatchHymnSchema = z.object({
   aiNote: z.string().max(AI_NOTE_MAX_LENGTH).optional(),
   lines: z.array(SyncedLineSchema).optional(),
   globalOffsetMs: z.number().int().optional(),
+  driftMs: z.number().int().min(-30000).max(30000).optional(),
   status: z
     .enum([
       'queued',
@@ -140,7 +141,7 @@ export function createHymnsRouter(queue: QueueManager): Router {
         readAudioDurationMs(req.file.path),
       ]);
 
-      const audioMimeType = inferAudioMimeType(originalName, req.file.mimetype);
+      const audioMimeType = await detectAudioMimeType(req.file.path, req.file.mimetype);
       await persistAudioFile(req.file.filename, audioMimeType);
       const asrCached = await hasCachedAsrAny(sha256);
 
@@ -310,6 +311,8 @@ export function createHymnsRouter(queue: QueueManager): Router {
       includeMusicSymbols: hymn.includeMusicSymbols,
       lines: hymn.lines,
       globalOffsetMs: hymn.globalOffsetMs,
+      driftMs: hymn.driftMs,
+      durationMs: hymn.audioDurationMs,
     });
     const fileName = buildExportFileName(hymn.title, hymn.artist);
     await saveExportFile(fileName, content);
@@ -428,6 +431,8 @@ export function createHymnsRouter(queue: QueueManager): Router {
         includeMusicSymbols: h.includeMusicSymbols,
         lines: h.lines,
         globalOffsetMs: h.globalOffsetMs,
+        driftMs: h.driftMs,
+        durationMs: h.audioDurationMs,
       });
 
       await saveExportFile(fileName, content);

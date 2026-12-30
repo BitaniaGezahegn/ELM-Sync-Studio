@@ -17,6 +17,8 @@ export function ExportMenu({ hymn }: ExportMenuProps) {
       includeMusicSymbols: hymn.includeMusicSymbols,
       lines: hymn.lines,
       globalOffsetMs: hymn.globalOffsetMs,
+      driftMs: hymn.driftMs,
+      durationMs: hymn.audioDurationMs,
     });
     await navigator.clipboard.writeText(content);
     setCopied(true);

@@ -31,9 +31,12 @@ import {
   syncChorusBlockToAllRepeats,
 } from '../../../shared/chorusSync.js';
 import {
+  computeEffectiveTimestampMs,
   formatElmLrc,
   formatHeaderLine,
   formatTimestampMs,
+  invertEffectiveTimestampMs,
+  solveEndDriftMs,
 } from '../../../shared/lrcFormatter.js';
 import type {
   AlignerModel,
@@ -67,6 +70,7 @@ interface SyncStudioProps {
       aiNote: string;
       lines: SyncedLine[];
       globalOffsetMs: number;
+      driftMs: number;
       status: HymnItem['status'];
     }>
   ) => Promise<void>;
@@ -117,6 +121,7 @@ export function SyncStudio({
   const [flaggedOnly, setFlaggedOnly] = useState(false);
   const [showLrcPreview, setShowLrcPreview] = useState(false);
   const [customOffsetInput, setCustomOffsetInput] = useState('0');
+  const [customDriftInput, setCustomDriftInput] = useState('0');
   const [rawModalOpen, setRawModalOpen] = useState(false);
   const [rawLyricsDraft, setRawLyricsDraft] = useState(hymn.rawLyrics);
   const [savingRawLyrics, setSavingRawLyrics] = useState(false);
@@ -142,6 +147,7 @@ export function SyncStudio({
     setSelectedIdx(0);
     setEditingLineId(null);
     setCustomOffsetInput(String(hymn.globalOffsetMs));
+    setCustomDriftInput(String(hymn.driftMs ?? 0));
     setRawModalOpen(false);
     setRawLyricsDraft(hymn.rawLyrics);
     setAiNoteModalOpen(false);
@@ -154,11 +160,21 @@ export function SyncStudio({
     setCustomOffsetInput(String(hymn.globalOffsetMs));
   }, [hymn.globalOffsetMs]);
 
+  useEffect(() => {
+    setCustomDriftInput(String(hymn.driftMs ?? 0));
+  }, [hymn.driftMs]);
+
+  const timingDurationMs = durationMs || hymn.audioDurationMs;
+
   const activeLineIdx = useMemo(() => {
     if (hymn.lines.length === 0) return -1;
     let active = -1;
     for (let i = 0; i < hymn.lines.length; i++) {
-      const effectiveMs = Math.max(0, hymn.lines[i].startMs + hymn.globalOffsetMs);
+      const effectiveMs = computeEffectiveTimestampMs(hymn.lines[i].startMs, {
+        globalOffsetMs: hymn.globalOffsetMs,
+        driftMs: hymn.driftMs,
+        durationMs: timingDurationMs,
+      });
       if (effectiveMs <= currentTimeMs + 80) {
         active = i;
       } else {
@@ -166,7 +182,7 @@ export function SyncStudio({
       }
     }
     return active;
-  }, [hymn.lines, hymn.globalOffsetMs, currentTimeMs]);
+  }, [hymn.lines, hymn.globalOffsetMs, hymn.driftMs, timingDurationMs, currentTimeMs]);
 
   useEffect(() => {
     if (!isPlaying || activeLineIdx < 0) return;
@@ -281,7 +297,11 @@ export function SyncStudio({
   const handleStampLine = (idx: number) => {
     const target = hymn.lines[idx];
     if (!target) return;
-    const stampedMs = Math.max(0, currentTimeMs - hymn.globalOffsetMs);
+    const stampedMs = invertEffectiveTimestampMs(currentTimeMs, {
+      globalOffsetMs: hymn.globalOffsetMs,
+      driftMs: hymn.driftMs,
+      durationMs: timingDurationMs,
+    });
     const nextLines = hymn.lines.map((l, i) =>
       i === idx
         ? { ...l, startMs: stampedMs, confidence: 'high' as const, note: undefined }
@@ -425,17 +445,56 @@ export function SyncStudio({
     const line = hymn.lines[next];
     if (line) {
       rowRefs.current[line.id]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      seekMs(Math.max(0, line.startMs + hymn.globalOffsetMs - 400));
+      const effectiveMs = computeEffectiveTimestampMs(line.startMs, {
+        globalOffsetMs: hymn.globalOffsetMs,
+        driftMs: hymn.driftMs,
+        durationMs: timingDurationMs,
+      });
+      seekMs(Math.max(0, effectiveMs - 400));
     }
   };
 
   const applyOffsetToLines = () => {
-    if (hymn.globalOffsetMs === 0) return;
-    const baked = hymn.lines.map((l) => ({
-      ...l,
-      startMs: Math.max(0, Math.min(durationMs || 99999999, l.startMs + hymn.globalOffsetMs)),
-    }));
-    void onPatch(hymn.id, { lines: baked, globalOffsetMs: 0 });
+    if (hymn.globalOffsetMs === 0 && (hymn.driftMs ?? 0) === 0) return;
+    const baked = hymn.lines.map((l) => {
+      const effective = computeEffectiveTimestampMs(l.startMs, {
+        globalOffsetMs: hymn.globalOffsetMs,
+        driftMs: hymn.driftMs,
+        durationMs: timingDurationMs,
+      });
+      return {
+        ...l,
+        startMs: Math.max(0, Math.min(durationMs || 99999999, effective)),
+      };
+    });
+    void onPatch(hymn.id, { lines: baked, globalOffsetMs: 0, driftMs: 0 });
+    onNotify?.('Baked offset & drift permanently into line timestamps');
+  };
+
+  const handlePinDriftToPlayhead = () => {
+    const targetLine = hymn.lines[selectedIdx];
+    if (!targetLine) {
+      onNotify?.('Select a line near the end first, then click Pin Here at the playhead.');
+      return;
+    }
+    if (targetLine.startMs < 5000) {
+      onNotify?.('Pick a line after 00:05 (closer to the end gives the sharpest drift fix).');
+      return;
+    }
+    const solved = solveEndDriftMs({
+      lineStartMs: targetLine.startMs,
+      actualAudioMs: currentTimeMs,
+      globalOffsetMs: hymn.globalOffsetMs,
+      durationMs: timingDurationMs,
+    });
+    if (solved === null) {
+      onNotify?.('Audio duration unavailable for drift calibration.');
+      return;
+    }
+    void onPatch(hymn.id, { driftMs: solved });
+    onNotify?.(
+      `Linear Drift calibrated to ${solved > 0 ? '+' : ''}${solved}ms at track end (0:00 stays anchored)`
+    );
   };
 
   const visibleRows = hymn.lines
@@ -452,8 +511,18 @@ export function SyncStudio({
         includeMusicSymbols: hymn.includeMusicSymbols,
         lines: hymn.lines,
         globalOffsetMs: hymn.globalOffsetMs,
+        driftMs: hymn.driftMs,
+        durationMs: timingDurationMs,
       }),
-    [titleDraft, artistDraft, hymn.includeMusicSymbols, hymn.lines, hymn.globalOffsetMs]
+    [
+      titleDraft,
+      artistDraft,
+      hymn.includeMusicSymbols,
+      hymn.lines,
+      hymn.globalOffsetMs,
+      hymn.driftMs,
+      timingDurationMs,
+    ]
   );
 
   const isBusy = hymn.status === 'queued' || hymn.status === 'transcribing' || hymn.status === 'aligning';
@@ -589,6 +658,7 @@ export function SyncStudio({
         playbackRate={playbackRate}
         lines={hymn.lines}
         globalOffsetMs={hymn.globalOffsetMs}
+        driftMs={hymn.driftMs}
         onTogglePlay={togglePlay}
         onSeekMs={seekMs}
         onChangeRate={changeRate}
@@ -795,6 +865,68 @@ export function SyncStudio({
             )}
           </div>
 
+          <div
+            title="Fixes progressive tempo/clock drift: leaves 0:00 unchanged and linearly shifts timestamps by Drift ms at track end"
+            className="inline-flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-md px-2 py-1"
+          >
+            <span className="text-slate-400">Drift:</span>
+            <button
+              type="button"
+              onClick={() =>
+                void onPatch(hymn.id, {
+                  driftMs: Math.max(-30000, (hymn.driftMs ?? 0) - 250),
+                })
+              }
+              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+            >
+              -250ms
+            </button>
+            <input
+              type="number"
+              step={100}
+              value={customDriftInput}
+              onChange={(e) => setCustomDriftInput(e.target.value)}
+              onBlur={() => {
+                const n = Number(customDriftInput);
+                if (Number.isFinite(n) && n !== (hymn.driftMs ?? 0)) {
+                  void onPatch(hymn.id, {
+                    driftMs: Math.max(-30000, Math.min(30000, Math.round(n))),
+                  });
+                }
+              }}
+              className="w-16 text-center bg-slate-950 border border-slate-800 rounded px-1 py-0.5 text-cyan-300 font-mono"
+            />
+            <button
+              type="button"
+              onClick={() =>
+                void onPatch(hymn.id, {
+                  driftMs: Math.min(30000, (hymn.driftMs ?? 0) + 250),
+                })
+              }
+              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+            >
+              +250ms
+            </button>
+            <button
+              type="button"
+              onClick={handlePinDriftToPlayhead}
+              disabled={hymn.lines.length === 0 || timingDurationMs <= 0}
+              title="Select a late line, pause/play at the moment it starts singing, and click Pin Here to calibrate drift automatically"
+              className="ml-0.5 px-1.5 py-0.5 rounded bg-cyan-950/80 border border-cyan-700/70 hover:bg-cyan-900/80 disabled:opacity-40 text-cyan-200"
+            >
+              Pin Here
+            </button>
+            {(hymn.driftMs ?? 0) !== 0 && (
+              <button
+                type="button"
+                onClick={applyOffsetToLines}
+                className="ml-1 text-emerald-300 hover:text-emerald-200 underline"
+              >
+                Bake
+              </button>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => setShowLrcPreview((v) => !v)}
@@ -962,7 +1094,11 @@ export function SyncStudio({
                 </div>
               )}
               {visibleRows.map(({ line, idx }) => {
-              const effectiveMs = Math.max(0, line.startMs + hymn.globalOffsetMs);
+              const effectiveMs = computeEffectiveTimestampMs(line.startMs, {
+                globalOffsetMs: hymn.globalOffsetMs,
+                driftMs: hymn.driftMs,
+                durationMs: timingDurationMs,
+              });
               const isActive = idx === activeLineIdx;
               const isSelected = idx === selectedIdx;
               const isEditing = editingLineId === line.id;

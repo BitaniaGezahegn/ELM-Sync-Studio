@@ -68,11 +68,35 @@ export function buildAlignerModelChain(
     return [primary];
   }
 
+  const asrFastOrder: AlignerModel[] = [
+    'gemini-2.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash',
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-4-hydrogen',
+  ];
+  const geminiFallbackOrder: AlignerModel[] = isDirectAudio
+    ? [
+        'gemini-3.8-flash',
+        'gemini-4-hydrogen',
+        'gemini-3.7-flash',
+        'gemini-3.5-flash',
+        'gemini-2.5-flash',
+        'gemini-3.5-flash-lite',
+      ]
+    : asrFastOrder;
+
   const rawChain: AlignerModel[] = isOpenRouterModel(primary)
-    ? [primary, 'openrouter:openrouter/free', ...OPENROUTER_FALLBACK_ORDER, ...ALIGNER_FALLBACK_ORDER]
+    ? [
+        primary,
+        'openrouter:openrouter/free',
+        ...OPENROUTER_FALLBACK_ORDER,
+        ...geminiFallbackOrder,
+      ]
     : [
         primary,
-        ...ALIGNER_FALLBACK_ORDER,
+        ...geminiFallbackOrder,
         ...(includeOpenRouter ? OPENROUTER_FALLBACK_ORDER : []),
       ];
 
@@ -225,6 +249,7 @@ ${pacingBlock}
 3. TIMESTAMPS & CONFIDENCE:
    - startSec must match the exact moment the first word of that line begins to be sung, strictly monotonic across lines and within [0, ${durationSec}].
    - Use confidence="medium" for standard ASR-derived lines (no canonical sheet), "high" only when completely clear, and "low" when indistinct.
+   - Omit optional endSec and note on standard clear lines (only include them when held, split, or uncertain) to maximize speed.
 ${historySection}${noteSection}
 Return strict JSON matching the schema.`;
   }
@@ -261,6 +286,7 @@ ${canonicalPacingBlock}
 4. TIMESTAMPS & CONFIDENCE:
    - startSec must match the exact moment the first word of that line begins to be sung, strictly monotonic across lines and within [0, ${durationSec}].
    - Use confidence="high" for crisp matches, "medium" for noisy/inferred splits or repeats, "low" for weak ASR matches or unsheeted vocal phrases.
+   - Omit optional endSec and note on crisp "high" confidence lines (only set note when medium/low confidence, split, or unsheeted) to keep output concise and fast.
 ${historySection}${noteSection}
 Return strict JSON matching the schema.`;
 }
@@ -382,9 +408,9 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
                 signal,
               }),
             {
-              maxAttempts: isLastModel ? 4 : 2,
+              maxAttempts: isLastModel ? 3 : 1,
               baseDelayMs:
-                options.retryBaseDelayMs ?? (isLastModel ? 5000 : 2500),
+                options.retryBaseDelayMs ?? (isLastModel ? 3000 : 800),
               signal,
               onRetry: options.onRetry,
               onRetryResume: options.onRetryResume,
@@ -407,9 +433,9 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
                 },
               }),
             {
-              maxAttempts: isLastModel ? 4 : 3,
+              maxAttempts: isLastModel ? 3 : 1,
               baseDelayMs:
-                options.retryBaseDelayMs ?? (isLastModel ? 5000 : 3000),
+                options.retryBaseDelayMs ?? (isLastModel ? 3000 : 800),
               signal,
               onRetry: options.onRetry,
               onRetryResume: options.onRetryResume,

@@ -46,14 +46,63 @@ export function buildExportFileName(title: string, artist: string): string {
   return cleanArtist ? `${cleanTitle} - ${cleanArtist}.lrc` : `${cleanTitle}.lrc`;
 }
 
+export function computeEffectiveTimestampMs(
+  startMs: number,
+  options: {
+    globalOffsetMs?: number;
+    driftMs?: number;
+    durationMs?: number;
+  } = {}
+): number {
+  const driftMs = options.driftMs ?? 0;
+  const durationMs = options.durationMs ?? 0;
+  const linearShift =
+    driftMs !== 0 && durationMs > 0 ? (startMs / durationMs) * driftMs : 0;
+  return Math.max(
+    0,
+    Math.round(startMs + linearShift + (options.globalOffsetMs ?? 0))
+  );
+}
+
+export function invertEffectiveTimestampMs(
+  effectiveMs: number,
+  options: {
+    globalOffsetMs?: number;
+    driftMs?: number;
+    durationMs?: number;
+  } = {}
+): number {
+  const driftMs = options.driftMs ?? 0;
+  const durationMs = options.durationMs ?? 0;
+  const scale = driftMs !== 0 && durationMs > 0 ? 1 + driftMs / durationMs : 1;
+  const base = (effectiveMs - (options.globalOffsetMs ?? 0)) / Math.max(0.5, scale);
+  return Math.max(0, Math.round(base));
+}
+
+export function solveEndDriftMs(params: {
+  lineStartMs: number;
+  actualAudioMs: number;
+  globalOffsetMs?: number;
+  durationMs: number;
+}): number | null {
+  const { lineStartMs, actualAudioMs, durationMs } = params;
+  if (lineStartMs < 5000 || durationMs <= 0) {
+    return null;
+  }
+  const targetWithoutOffset = actualAudioMs - (params.globalOffsetMs ?? 0);
+  const drift = Math.round(((targetWithoutOffset - lineStartMs) * durationMs) / lineStartMs);
+  return Math.max(-30000, Math.min(30000, drift));
+}
+
 export function formatElmLrc(params: {
   title: string;
   artist: string;
   includeMusicSymbols: boolean;
   lines: SyncedLine[];
   globalOffsetMs?: number;
+  driftMs?: number;
+  durationMs?: number;
 }): string {
-  const offset = params.globalOffsetMs ?? 0;
   const header = formatHeaderLine(
     params.title,
     params.artist,
@@ -61,7 +110,11 @@ export function formatElmLrc(params: {
   );
 
   const bodyLines = params.lines.map((line) => {
-    const adjustedMs = Math.max(0, Math.round(line.startMs + offset));
+    const adjustedMs = computeEffectiveTimestampMs(line.startMs, {
+      globalOffsetMs: params.globalOffsetMs,
+      driftMs: params.driftMs,
+      durationMs: params.durationMs,
+    });
     return `${formatTimestampMs(adjustedMs)}${line.text}`;
   });
 

@@ -56,6 +56,7 @@ export function createAlignmentSnapshot(params: {
   aiNote?: string;
   lines: SyncedLine[];
   globalOffsetMs: number;
+  driftMs?: number;
   status: HymnItem['status'];
   reason: AlignmentSnapshotReason;
 }): AlignmentSnapshot {
@@ -69,6 +70,7 @@ export function createAlignmentSnapshot(params: {
     aiNote: params.aiNote?.trim() || undefined,
     lines: clonedLines,
     globalOffsetMs: params.globalOffsetMs,
+    driftMs: params.driftMs,
     status: params.status === 'ready' ? 'ready' : 'needs_review',
     lineCount: stats.lineCount,
     flaggedCount: stats.flaggedCount,
