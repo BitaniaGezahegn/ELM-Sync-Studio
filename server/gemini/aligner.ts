@@ -1,6 +1,10 @@
 import { ThinkingLevel, Type, type GoogleGenAI, type Schema } from '@google/genai';
 import { z } from 'zod';
 import {
+  formatHistoryContextForPrompt,
+  type AlignmentHistoryContext,
+} from '../../shared/alignmentHistory.js';
+import {
   hasLongerLinesInstruction,
   resolveEffectiveMaxWords,
 } from '../../shared/aiPresets.js';
@@ -114,6 +118,7 @@ function buildAlignmentPrompt(params: {
   pauseSplitThresholdMs: number;
   compactAsr?: string;
   aiNote?: string;
+  historyContext?: AlignmentHistoryContext;
 }): string {
   const durationSec = (params.audioDurationMs / 1000).toFixed(2);
   const hasCanonicalLyrics = params.parsedLyrics.sequence.length > 0;
@@ -124,6 +129,7 @@ function buildAlignmentPrompt(params: {
     trimmedNote
   );
 
+  const historySection = formatHistoryContextForPrompt(params.historyContext);
   const noteSection = trimmedNote
     ? `\nUSER INSTRUCTIONS FOR THIS ALIGNMENT (HIGHEST PRIORITY — follow these carefully alongside spelling and timestamp accuracy):\n${trimmedNote}\n`
     : '';
@@ -158,7 +164,7 @@ ${pacingBlock}
 3. TIMESTAMPS & CONFIDENCE:
    - startSec must match the exact moment the first word of that line begins to be sung, strictly monotonic across lines and within [0, ${durationSec}].
    - Use confidence="medium" for standard ASR-derived lines (no canonical sheet), "high" only when completely clear, and "low" when indistinct.
-${noteSection}
+${historySection}${noteSection}
 Return strict JSON matching the schema.`;
   }
 
@@ -194,7 +200,7 @@ ${canonicalPacingBlock}
 4. TIMESTAMPS & CONFIDENCE:
    - startSec must match the exact moment the first word of that line begins to be sung, strictly monotonic across lines and within [0, ${durationSec}].
    - Use confidence="high" for crisp matches, "medium" for noisy/inferred splits or repeats, "low" for weak ASR matches or unsheeted vocal phrases.
-${noteSection}
+${historySection}${noteSection}
 Return strict JSON matching the schema.`;
 }
 
@@ -211,6 +217,7 @@ export interface AlignHymnOptions {
   audioFilePath?: string;
   audioMimeType?: string;
   aiNote?: string;
+  historyContext?: AlignmentHistoryContext;
   aiClient?: GoogleGenAI;
   signal?: AbortSignal;
   onRetry?: (update: RetryStatusUpdate) => void;
@@ -246,6 +253,7 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
         pauseSplitThresholdMs: options.pauseSplitThresholdMs,
         compactAsr,
         aiNote: options.aiNote,
+        historyContext: options.historyContext,
       });
     } else {
       const mimeType =
@@ -262,6 +270,7 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
         maxWordsPerLine: options.maxWordsPerLine,
         pauseSplitThresholdMs: options.pauseSplitThresholdMs,
         aiNote: options.aiNote,
+        historyContext: options.historyContext,
       });
 
       contents = [

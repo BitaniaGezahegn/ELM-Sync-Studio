@@ -160,11 +160,19 @@ export async function bulkSetReleased(
 export async function realignHymn(
   id: string,
   mode: 'asr' | 'audio_direct',
-  aiNote?: string
+  aiNote?: string,
+  useHistoryContext?: boolean
 ): Promise<HymnItem> {
-  const payload: { mode: 'asr' | 'audio_direct'; aiNote?: string } = { mode };
+  const payload: {
+    mode: 'asr' | 'audio_direct';
+    aiNote?: string;
+    useHistoryContext?: boolean;
+  } = { mode };
   if (aiNote !== undefined) {
     payload.aiNote = aiNote;
+  }
+  if (useHistoryContext !== undefined) {
+    payload.useHistoryContext = useHistoryContext;
   }
   const res = await fetch(`/api/hymns/${id}/realign`, {
     method: 'POST',
@@ -172,6 +180,36 @@ export async function realignHymn(
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error('Failed to enqueue re-alignment');
+  return res.json();
+}
+
+export async function restoreHistorySnapshotApi(
+  id: string,
+  snapshotId: string
+): Promise<HymnItem> {
+  const res = await fetch(`/api/hymns/${id}/history/${snapshotId}/restore`, {
+    method: 'POST',
+  });
+  if (!res.ok) throw new Error('Failed to restore history snapshot');
+  return res.json();
+}
+
+export async function deleteHistorySnapshotApi(
+  id: string,
+  snapshotId: string
+): Promise<HymnItem> {
+  const res = await fetch(`/api/hymns/${id}/history/${snapshotId}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error('Failed to delete history snapshot');
+  return res.json();
+}
+
+export async function clearHistoryApi(id: string): Promise<HymnItem> {
+  const res = await fetch(`/api/hymns/${id}/history`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error('Failed to clear history');
   return res.json();
 }
 

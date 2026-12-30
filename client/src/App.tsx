@@ -11,12 +11,15 @@ import {
   bulkExportZip,
   bulkSetReleased,
   cancelHymn,
+  clearHistoryApi,
+  deleteHistorySnapshotApi,
   deleteHymn,
   fetchAppVersion,
   fetchConfig,
   fetchHymns,
   patchHymn,
   realignHymn,
+  restoreHistorySnapshotApi,
   saveAppConfig,
   subscribeQueueEvents,
   uploadHymn,
@@ -186,15 +189,46 @@ export default function App() {
   const handleRealign = async (
     id: string,
     mode: 'asr' | 'audio_direct',
-    aiNote?: string
+    aiNote?: string,
+    useHistoryContext?: boolean
   ) => {
-    const updated = await realignHymn(id, mode, aiNote);
+    const updated = await realignHymn(id, mode, aiNote, useHistoryContext);
     setHymns((prev) => prev.map((h) => (h.id === id ? updated : h)));
     setToast(
       mode === 'audio_direct'
         ? 'Queued Audio-Assisted Re-align…'
         : 'Queued Alignment Only…'
     );
+  };
+
+  const handleRestoreHistory = async (id: string, snapshotId: string) => {
+    try {
+      const updated = await restoreHistorySnapshotApi(id, snapshotId);
+      setHymns((prev) => prev.map((h) => (h.id === id ? updated : h)));
+      setToast('Restored previous alignment snapshot (current run backed up)');
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'Failed to restore snapshot');
+    }
+  };
+
+  const handleDeleteHistory = async (id: string, snapshotId: string) => {
+    try {
+      const updated = await deleteHistorySnapshotApi(id, snapshotId);
+      setHymns((prev) => prev.map((h) => (h.id === id ? updated : h)));
+      setToast('Deleted snapshot from history');
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'Failed to delete snapshot');
+    }
+  };
+
+  const handleClearHistory = async (id: string) => {
+    try {
+      const updated = await clearHistoryApi(id);
+      setHymns((prev) => prev.map((h) => (h.id === id ? updated : h)));
+      setToast('Cleared alignment history');
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'Failed to clear history');
+    }
   };
 
   const handleCancel = async (id: string) => {
@@ -353,6 +387,9 @@ export default function App() {
           onPatch={handlePatch}
           onSaveConfig={handleSaveConfig}
           onRealign={handleRealign}
+          onRestoreHistory={handleRestoreHistory}
+          onDeleteHistory={handleDeleteHistory}
+          onClearHistory={handleClearHistory}
           onCancel={handleCancel}
           onNotify={setToast}
         />

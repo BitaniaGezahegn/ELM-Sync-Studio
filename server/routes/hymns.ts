@@ -65,6 +65,7 @@ const PatchHymnSchema = z.object({
 const RealignSchema = z.object({
   mode: z.enum(['asr', 'audio_direct']).optional(),
   aiNote: z.string().max(AI_NOTE_MAX_LENGTH).optional(),
+  useHistoryContext: z.boolean().optional(),
 });
 
 const BulkReleaseSchema = z.object({
@@ -196,7 +197,46 @@ export function createHymnsRouter(queue: QueueManager): Router {
       return;
     }
     const mode: AlignmentRequestMode = parsed.data.mode ?? 'asr';
-    const updated = await queue.enqueueRealign(req.params.id, mode, parsed.data.aiNote);
+    const useHistoryContext = parsed.data.useHistoryContext ?? true;
+    const updated = await queue.enqueueRealign(
+      req.params.id,
+      mode,
+      parsed.data.aiNote,
+      useHistoryContext
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'Hymn not found.' });
+      return;
+    }
+    res.json(updated);
+  });
+
+  router.post('/:id/history/:snapshotId/restore', async (req, res) => {
+    const updated = await queue.restoreHistorySnapshot(
+      req.params.id,
+      req.params.snapshotId
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'Hymn or history snapshot not found.' });
+      return;
+    }
+    res.json(updated);
+  });
+
+  router.delete('/:id/history/:snapshotId', async (req, res) => {
+    const updated = await queue.deleteHistorySnapshot(
+      req.params.id,
+      req.params.snapshotId
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'Hymn not found.' });
+      return;
+    }
+    res.json(updated);
+  });
+
+  router.delete('/:id/history', async (req, res) => {
+    const updated = await queue.clearHistory(req.params.id);
     if (!updated) {
       res.status(404).json({ error: 'Hymn not found.' });
       return;

@@ -78,6 +78,23 @@ export interface SyncedLine {
   spellingRestored?: boolean;
 }
 
+export type AlignmentSnapshotReason = 'before_realign' | 'before_restore' | 'manual';
+
+export interface AlignmentSnapshot {
+  id: string;
+  createdAt: string;
+  mode: 'asr' | 'audio_direct';
+  model?: AlignerModel;
+  aiNote?: string;
+  lines: SyncedLine[];
+  globalOffsetMs: number;
+  status: 'needs_review' | 'ready';
+  lineCount: number;
+  flaggedCount: number;
+  avgWordsPerLine: number;
+  reason: AlignmentSnapshotReason;
+}
+
 export interface HymnItem {
   id: string;
   title: string;
@@ -98,6 +115,10 @@ export interface HymnItem {
   globalOffsetMs: number;
   asrCached: boolean;
   lastAlignmentMode?: 'asr' | 'audio_direct';
+  lastAlignerModel?: AlignerModel;
+  lastAlignmentAiNote?: string;
+  lastAlignedAt?: string;
+  alignmentHistory?: AlignmentSnapshot[];
   createdAt: string;
   updatedAt: string;
 }

@@ -1,5 +1,11 @@
+import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
+import {
+  buildAlignmentHistoryContext,
+  createAlignmentSnapshot,
+  prependAlignmentHistory,
+} from '../../shared/alignmentHistory.js';
 import { parseRawLyrics } from '../../shared/lyricParser.js';
 import type {
   AppConfig,
@@ -32,11 +38,16 @@ import {
 
 export type AlignmentRequestMode = 'asr' | 'audio_direct';
 
+interface PendingAlignmentRequest {
+  mode: AlignmentRequestMode;
+  useHistoryContext: boolean;
+}
+
 export class QueueManager extends EventEmitter {
   private hymns: HymnItem[] = [];
   private config!: AppConfig;
   private processing = false;
-  private pendingModes = new Map<string, AlignmentRequestMode>();
+  private pendingRequests = new Map<string, PendingAlignmentRequest>();
   private activeJob: { hymnId: string; jobId: number; controller: AbortController } | null =
     null;
   private nextJobId = 1;
@@ -169,7 +180,8 @@ export class QueueManager extends EventEmitter {
   async enqueueRealign(
     id: string,
     mode: AlignmentRequestMode = 'asr',
-    aiNote?: string
+    aiNote?: string,
+    useHistoryContext = true
   ): Promise<HymnItem | null> {
     const idx = this.hymns.findIndex((h) => h.id === id);
     if (idx === -1) return null;
@@ -177,7 +189,7 @@ export class QueueManager extends EventEmitter {
       this.clearRetryTimer();
       this.activeJob.controller.abort(new CancelledError('Restarted by user'));
     }
-    this.pendingModes.set(id, mode);
+    this.pendingRequests.set(id, { mode, useHistoryContext });
     const nextAiNote =
       aiNote === undefined ? this.hymns[idx].aiNote : aiNote.trim() || undefined;
     const updated: HymnItem = {
@@ -194,10 +206,92 @@ export class QueueManager extends EventEmitter {
     return updated;
   }
 
+  async restoreHistorySnapshot(
+    id: string,
+    snapshotId: string
+  ): Promise<HymnItem | null> {
+    const idx = this.hymns.findIndex((h) => h.id === id);
+    if (idx === -1) return null;
+    const current = this.hymns[idx];
+    const history = current.alignmentHistory ?? [];
+    const target = history.find((snap) => snap.id === snapshotId);
+    if (!target) return null;
+
+    let nextHistory = history.filter((snap) => snap.id !== snapshotId);
+    if (current.lines.length > 0) {
+      const backup = createAlignmentSnapshot({
+        id: crypto.randomUUID(),
+        createdAt: current.lastAlignedAt ?? current.updatedAt,
+        mode: current.lastAlignmentMode ?? 'asr',
+        model: current.lastAlignerModel,
+        aiNote: current.lastAlignmentAiNote ?? current.aiNote,
+        lines: current.lines,
+        globalOffsetMs: current.globalOffsetMs,
+        status: current.status,
+        reason: 'before_restore',
+      });
+      nextHistory = prependAlignmentHistory(nextHistory, backup);
+    }
+
+    const updated: HymnItem = {
+      ...current,
+      lines: target.lines.map((line) => ({ ...line })),
+      globalOffsetMs: target.globalOffsetMs,
+      status: target.status,
+      errorMessage: undefined,
+      lastAlignmentMode: target.mode,
+      lastAlignerModel: target.model,
+      lastAlignmentAiNote: target.aiNote,
+      lastAlignedAt: target.createdAt,
+      alignmentHistory: nextHistory,
+      updatedAt: new Date().toISOString(),
+    };
+    this.hymns[idx] = updated;
+    await this.persist();
+    this.emitSse({ type: 'hymn_updated', hymn: updated });
+    return updated;
+  }
+
+  async deleteHistorySnapshot(
+    id: string,
+    snapshotId: string
+  ): Promise<HymnItem | null> {
+    const idx = this.hymns.findIndex((h) => h.id === id);
+    if (idx === -1) return null;
+    const current = this.hymns[idx];
+    const nextHistory = (current.alignmentHistory ?? []).filter(
+      (snap) => snap.id !== snapshotId
+    );
+    const updated: HymnItem = {
+      ...current,
+      alignmentHistory: nextHistory.length > 0 ? nextHistory : undefined,
+      updatedAt: new Date().toISOString(),
+    };
+    this.hymns[idx] = updated;
+    await this.persist();
+    this.emitSse({ type: 'hymn_updated', hymn: updated });
+    return updated;
+  }
+
+  async clearHistory(id: string): Promise<HymnItem | null> {
+    const idx = this.hymns.findIndex((h) => h.id === id);
+    if (idx === -1) return null;
+    const current = this.hymns[idx];
+    const updated: HymnItem = {
+      ...current,
+      alignmentHistory: undefined,
+      updatedAt: new Date().toISOString(),
+    };
+    this.hymns[idx] = updated;
+    await this.persist();
+    this.emitSse({ type: 'hymn_updated', hymn: updated });
+    return updated;
+  }
+
   async cancelHymn(id: string): Promise<HymnItem | null> {
     const idx = this.hymns.findIndex((h) => h.id === id);
     if (idx === -1) return null;
-    this.pendingModes.delete(id);
+    this.pendingRequests.delete(id);
 
     const current = this.hymns[idx];
     const isActive = this.activeJob?.hymnId === id;
@@ -232,7 +326,7 @@ export class QueueManager extends EventEmitter {
     const idx = this.hymns.findIndex((h) => h.id === id);
     if (idx === -1) return null;
     const [removed] = this.hymns.splice(idx, 1);
-    this.pendingModes.delete(id);
+    this.pendingRequests.delete(id);
     if (this.activeJob?.hymnId === id) {
       this.clearRetryTimer();
       this.activeJob.controller.abort(new CancelledError('Hymn deleted'));
@@ -336,9 +430,12 @@ export class QueueManager extends EventEmitter {
         const next = this.hymns.find((h) => h.status === 'queued');
         if (!next) break;
 
-        const mode = this.pendingModes.get(next.id) ?? 'asr';
-        this.pendingModes.delete(next.id);
-        await this.processSingleHymn(next.id, mode);
+        const req = this.pendingRequests.get(next.id) ?? {
+          mode: 'asr' as AlignmentRequestMode,
+          useHistoryContext: true,
+        };
+        this.pendingRequests.delete(next.id);
+        await this.processSingleHymn(next.id, req.mode, req.useHistoryContext);
       }
     } finally {
       this.processing = false;
@@ -355,7 +452,8 @@ export class QueueManager extends EventEmitter {
 
   private async processSingleHymn(
     hymnId: string,
-    mode: AlignmentRequestMode
+    mode: AlignmentRequestMode,
+    useHistoryContext = true
   ): Promise<void> {
     const getLive = () => this.hymns.find((h) => h.id === hymnId);
     const current = getLive();
@@ -368,6 +466,9 @@ export class QueueManager extends EventEmitter {
 
     const parsedLyrics = parseRawLyrics(current.rawLyrics, this.config.markerRules);
     const hasLyrics = parsedLyrics.sequence.length > 0;
+    const historyContext = useHistoryContext
+      ? buildAlignmentHistoryContext(current)
+      : undefined;
 
     try {
       const audioPath = await raceWithAbort(
@@ -460,6 +561,7 @@ export class QueueManager extends EventEmitter {
           audioFilePath: mode === 'audio_direct' ? audioPath : undefined,
           audioMimeType: current.audioMimeType,
           aiNote: current.aiNote,
+          historyContext,
           signal,
           onRetry: (u) => this.countdownRetry(hymnId, jobId, signal, u),
           onRetryResume: (attempt, max) => {
@@ -480,6 +582,24 @@ export class QueueManager extends EventEmitter {
       this.clearRetryTimer();
 
       this.lastGeminiCallAt = Date.now();
+      const live = getLive() ?? current;
+      const now = new Date().toISOString();
+      let nextHistory = live.alignmentHistory;
+      if (live.lines.length > 0) {
+        const prevSnapshot = createAlignmentSnapshot({
+          id: crypto.randomUUID(),
+          createdAt: live.lastAlignedAt ?? live.updatedAt,
+          mode: live.lastAlignmentMode ?? 'asr',
+          model: live.lastAlignerModel,
+          aiNote: live.lastAlignmentAiNote,
+          lines: live.lines,
+          globalOffsetMs: live.globalOffsetMs,
+          status: live.status,
+          reason: 'before_realign',
+        });
+        nextHistory = prependAlignmentHistory(live.alignmentHistory, prevSnapshot);
+      }
+
       const needsReview =
         !hasLyrics || lines.some((l) => l.confidence === 'low' || l.spellingRestored);
       await this.patchHymnInternal(hymnId, {
@@ -487,6 +607,10 @@ export class QueueManager extends EventEmitter {
         status: needsReview ? 'needs_review' : 'ready',
         errorMessage: undefined,
         lastAlignmentMode: mode,
+        lastAlignerModel: this.config.alignerModel,
+        lastAlignmentAiNote: live.aiNote?.trim() || undefined,
+        lastAlignedAt: now,
+        alignmentHistory: nextHistory,
       });
     } catch (error) {
       if (this.activeJob?.jobId === jobId) {

@@ -8,6 +8,7 @@ import {
   Eye,
   FileEdit,
   Filter,
+  History,
   Loader2,
   MessageSquarePlus,
   Pencil,
@@ -43,6 +44,7 @@ import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.js';
 import { AiNoteComposer } from './AiNoteComposer.js';
 import { AudioBar } from './AudioBar.js';
 import { ExportMenu } from './ExportMenu.js';
+import { HistoryDrawer } from './HistoryDrawer.js';
 import { LyricsEditorPanel } from './LyricsEditorPanel.js';
 
 interface SyncStudioProps {
@@ -68,8 +70,12 @@ interface SyncStudioProps {
   onRealign: (
     id: string,
     mode: 'asr' | 'audio_direct',
-    aiNote?: string
+    aiNote?: string,
+    useHistoryContext?: boolean
   ) => Promise<void>;
+  onRestoreHistory: (id: string, snapshotId: string) => Promise<void>;
+  onDeleteHistory: (id: string, snapshotId: string) => Promise<void>;
+  onClearHistory: (id: string) => Promise<void>;
   onCancel: (id: string) => Promise<void>;
   onNotify?: (message: string) => void;
 }
@@ -82,6 +88,9 @@ export function SyncStudio({
   onPatch,
   onSaveConfig,
   onRealign,
+  onRestoreHistory,
+  onDeleteHistory,
+  onClearHistory,
   onCancel,
   onNotify,
 }: SyncStudioProps) {
@@ -108,6 +117,8 @@ export function SyncStudio({
   const [savingRawLyrics, setSavingRawLyrics] = useState(false);
   const [aiNoteModalOpen, setAiNoteModalOpen] = useState(false);
   const [aiNoteDraft, setAiNoteDraft] = useState(hymn.aiNote ?? '');
+  const [useHistoryContext, setUseHistoryContext] = useState(true);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [savingAiNote, setSavingAiNote] = useState(false);
   const [syncChorusEdits, setSyncChorusEdits] = useState(true);
   const [editSyncThisTime, setEditSyncThisTime] = useState(true);
@@ -130,6 +141,8 @@ export function SyncStudio({
     setRawLyricsDraft(hymn.rawLyrics);
     setAiNoteModalOpen(false);
     setAiNoteDraft(hymn.aiNote ?? '');
+    setUseHistoryContext(true);
+    setHistoryOpen(false);
   }, [hymn.id]);
 
   useEffect(() => {
@@ -384,8 +397,8 @@ export function SyncStudio({
   }, [hymn.lines, selectedIdx]);
 
   useKeyboardShortcuts({
-    enabled: !rawModalOpen && !aiNoteModalOpen,
-    isEditingText: editingLineId !== null || rawModalOpen || aiNoteModalOpen,
+    enabled: !rawModalOpen && !aiNoteModalOpen && !historyOpen,
+    isEditingText: editingLineId !== null || rawModalOpen || aiNoteModalOpen || historyOpen,
     onTogglePlay: togglePlay,
     onMoveSelection: (delta) => {
       if (hymn.lines.length === 0) return;
@@ -624,6 +637,23 @@ export function SyncStudio({
           >
             <MessageSquarePlus className="w-3.5 h-3.5 text-amber-400" />
             AI Note{hymn.aiNote ? ' •' : ''}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setHistoryOpen(true)}
+            title="View, compare, and restore previous alignment versions"
+            className={`shrink-0 px-2.5 py-1.5 rounded-md border inline-flex items-center gap-1.5 transition ${
+              (hymn.alignmentHistory?.length ?? 0) > 0
+                ? 'border-sky-700/70 bg-sky-950/50 hover:bg-sky-900/60 text-sky-200'
+                : 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300'
+            }`}
+          >
+            <History className="w-3.5 h-3.5 text-sky-400" />
+            History
+            {(hymn.alignmentHistory?.length ?? 0) > 0
+              ? ` (${hymn.alignmentHistory!.length})`
+              : ''}
           </button>
 
           <button
@@ -1209,6 +1239,25 @@ export function SyncStudio({
                 showLoadTxt={false}
               />
               <AiNoteComposer value={aiNoteDraft} onChange={setAiNoteDraft} compact />
+              {hymn.lines.length > 0 && (
+                <label className="flex items-start gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={useHistoryContext}
+                    onChange={(e) => setUseHistoryContext(e.target.checked)}
+                    className="mt-0.5 accent-sky-400"
+                  />
+                  <span>
+                    <span className="font-medium text-slate-200">
+                      Include previous run as AI context
+                    </span>
+                    <span className="block text-[11px] text-slate-400">
+                      Sends your current {hymn.lines.length} aligned lines (and recent run
+                      stats) so the AI can build on what worked or fix specific issues.
+                    </span>
+                  </span>
+                </label>
+              )}
             </div>
 
             <div className="px-5 py-3.5 border-t border-slate-800 flex flex-wrap justify-end gap-2">
@@ -1248,7 +1297,7 @@ export function SyncStudio({
                       rawLyrics: rawLyricsDraft,
                       aiNote: aiNoteDraft,
                     });
-                    await onRealign(hymn.id, 'asr', aiNoteDraft);
+                    await onRealign(hymn.id, 'asr', aiNoteDraft, useHistoryContext);
                     setRawModalOpen(false);
                   } finally {
                     setSavingRawLyrics(false);
@@ -1284,8 +1333,28 @@ export function SyncStudio({
               </button>
             </div>
 
-            <div className="p-5 overflow-y-auto">
+            <div className="p-5 space-y-3 overflow-y-auto">
               <AiNoteComposer value={aiNoteDraft} onChange={setAiNoteDraft} />
+              {hymn.lines.length > 0 && (
+                <label className="flex items-start gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={useHistoryContext}
+                    onChange={(e) => setUseHistoryContext(e.target.checked)}
+                    className="mt-0.5 accent-sky-400"
+                  />
+                  <span>
+                    <span className="font-medium text-slate-200">
+                      Include previous run as AI context
+                    </span>
+                    <span className="block text-[11px] text-slate-400">
+                      Sends your current {hymn.lines.length} aligned lines (and recent run
+                      stats) to Gemini so requests like &ldquo;longer lines than last
+                      time&rdquo; work accurately. Uncheck for a fresh start.
+                    </span>
+                  </span>
+                </label>
+              )}
             </div>
 
             <div className="px-5 py-3.5 border-t border-slate-800 flex flex-wrap justify-end gap-2">
@@ -1321,7 +1390,12 @@ export function SyncStudio({
                 onClick={async () => {
                   setSavingAiNote(true);
                   try {
-                    await onRealign(hymn.id, 'audio_direct', aiNoteDraft);
+                    await onRealign(
+                      hymn.id,
+                      'audio_direct',
+                      aiNoteDraft,
+                      useHistoryContext
+                    );
                     setAiNoteModalOpen(false);
                   } finally {
                     setSavingAiNote(false);
@@ -1338,7 +1412,7 @@ export function SyncStudio({
                 onClick={async () => {
                   setSavingAiNote(true);
                   try {
-                    await onRealign(hymn.id, 'asr', aiNoteDraft);
+                    await onRealign(hymn.id, 'asr', aiNoteDraft, useHistoryContext);
                     setAiNoteModalOpen(false);
                   } finally {
                     setSavingAiNote(false);
@@ -1353,6 +1427,16 @@ export function SyncStudio({
           </div>
         </div>
       )}
+
+      <HistoryDrawer
+        open={historyOpen}
+        hymn={hymn}
+        busy={isBusy}
+        onClose={() => setHistoryOpen(false)}
+        onRestore={(snapshotId) => onRestoreHistory(hymn.id, snapshotId)}
+        onDelete={(snapshotId) => onDeleteHistory(hymn.id, snapshotId)}
+        onClearAll={() => onClearHistory(hymn.id)}
+      />
     </main>
   );
 }
