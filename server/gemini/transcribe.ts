@@ -180,7 +180,8 @@ export async function uploadAudioAndWait(
   let current = uploaded;
   let checks = 0;
   while (current.state === 'PROCESSING' && checks < 30) {
-    await defaultSleep(1500, signal);
+    const pollDelayMs = checks === 0 ? 500 : checks === 1 ? 900 : 1500;
+    await defaultSleep(pollDelayMs, signal);
     current = await withRateLimitRetry(
       () => ai.files.get({ name: uploaded.name!, config: { abortSignal: signal } }),
       { maxAttempts: 3, baseDelayMs: 2000, signal }

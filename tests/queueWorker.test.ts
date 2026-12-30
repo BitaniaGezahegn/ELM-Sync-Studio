@@ -14,10 +14,10 @@ describe('Queue helpers and audio filename parsing', () => {
     });
   });
 
-  it('uses fast default aligner settings and conservative free-tier cooldown', () => {
+  it('uses quality-first default aligner settings and conservative free-tier cooldown', () => {
     expect(DEFAULT_CONFIG.rateLimitDelayMs).toBe(4000);
     expect(DEFAULT_CONFIG.maxWordsPerLine).toBe(6);
-    expect(DEFAULT_CONFIG.alignerModel).toBe('gemini-2.5-flash');
-    expect(DEFAULT_CONFIG.thinkingLevel).toBe('low');
+    expect(DEFAULT_CONFIG.alignerModel).toBe('gemini-3.8-flash');
+    expect(DEFAULT_CONFIG.thinkingLevel).toBe('medium');
   });
 });

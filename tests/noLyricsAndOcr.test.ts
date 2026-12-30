@@ -111,8 +111,8 @@ describe('No-Lyrics auto-transcribe and image OCR lyrics extraction', () => {
   it('falls back across Gemini models when primary alignment model returns 503', async () => {
     expect(buildAlignerModelChain('gemini-3.8-flash').slice(0, 3)).toEqual([
       'gemini-3.8-flash',
-      'gemini-2.5-flash',
-      'gemini-3.5-flash-lite',
+      'gemini-4-hydrogen',
+      'gemini-3.7-flash',
     ]);
 
     const parsed = parseRawLyrics('በስምህ ታምኛለሁ\n', DEFAULT_CONFIG.markerRules);
@@ -159,10 +159,46 @@ describe('No-Lyrics auto-transcribe and image OCR lyrics extraction', () => {
     });
 
     expect(lines).toHaveLength(1);
-    expect(usedModel).toBe('gemini-2.5-flash');
+    expect(usedModel).toBe('gemini-4-hydrogen');
     expect(mockGenerateContent).toHaveBeenCalledTimes(2);
     expect(fallbacks).toEqual([
-      ['gemini-3.8-flash', 'gemini-2.5-flash', '503 high demand'],
+      ['gemini-3.8-flash', 'gemini-4-hydrogen', '503 high demand'],
     ]);
+  });
+
+  it('streams chunks via generateContentStream and reports progress when supported', async () => {
+    const parsed = parseRawLyrics('በስምህ ታምኛለሁ\n', DEFAULT_CONFIG.markerRules);
+    const progressMessages: string[] = [];
+
+    const mockGenerateContentStream = vi.fn().mockImplementation(async () => ({
+      async *[Symbol.asyncIterator]() {
+        yield { text: '{"lines":[{"startSec":1.0,' };
+        yield { text: '"text":"በስምህ ታምኛለሁ","confidence":"high"}]}' };
+      },
+    }));
+
+    const lines = await alignHymnLyrics({
+      parsedLyrics: parsed,
+      audioDurationMs: 20000,
+      model: 'gemini-3.8-flash',
+      thinkingLevel: 'medium',
+      maxWordsPerLine: 6,
+      pauseSplitThresholdMs: 900,
+      transcript: {
+        audioSha256: 'stream-test',
+        model: 'gemini-3.5-transcribe',
+        audioDurationMs: 20000,
+        fullText: 'በስምህ ታምኛለሁ',
+        words: [{ word: 'በስምህ', startMs: 1000, endMs: 1500 }],
+        createdAt: new Date().toISOString(),
+      },
+      aiClient: { models: { generateContentStream: mockGenerateContentStream } } as never,
+      onProgress: (msg) => progressMessages.push(msg),
+    });
+
+    expect(mockGenerateContentStream).toHaveBeenCalledTimes(1);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].startMs).toBe(1000);
+    expect(progressMessages.length).toBeGreaterThanOrEqual(1);
   });
 });

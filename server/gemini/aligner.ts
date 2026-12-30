@@ -68,35 +68,16 @@ export function buildAlignerModelChain(
     return [primary];
   }
 
-  const asrFastOrder: AlignerModel[] = [
-    'gemini-2.5-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-3.5-flash',
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-4-hydrogen',
-  ];
-  const geminiFallbackOrder: AlignerModel[] = isDirectAudio
-    ? [
-        'gemini-3.8-flash',
-        'gemini-4-hydrogen',
-        'gemini-3.7-flash',
-        'gemini-3.5-flash',
-        'gemini-2.5-flash',
-        'gemini-3.5-flash-lite',
-      ]
-    : asrFastOrder;
-
   const rawChain: AlignerModel[] = isOpenRouterModel(primary)
     ? [
         primary,
         'openrouter:openrouter/free',
         ...OPENROUTER_FALLBACK_ORDER,
-        ...geminiFallbackOrder,
+        ...ALIGNER_FALLBACK_ORDER,
       ]
     : [
         primary,
-        ...geminiFallbackOrder,
+        ...ALIGNER_FALLBACK_ORDER,
         ...(includeOpenRouter ? OPENROUTER_FALLBACK_ORDER : []),
       ];
 
@@ -125,46 +106,56 @@ const AlignmentOutputZod = z.object({
   ),
 });
 
-const ALIGNMENT_RESPONSE_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    lines: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          startSec: {
-            type: Type.NUMBER,
-            description: 'Line start timestamp in seconds from audio start (e.g. 10.89).',
-          },
+function buildAlignmentResponseSchema(includeEndSec: boolean): Schema {
+  const properties: Record<string, Schema> = {
+    startSec: {
+      type: Type.NUMBER,
+      description: 'Line start timestamp in seconds from audio start (e.g. 10.89).',
+    },
+    ...(includeEndSec
+      ? {
           endSec: {
             type: Type.NUMBER,
             description: 'Optional line end timestamp in seconds.',
           },
-          text: {
-            type: Type.STRING,
-            description: 'Exact canonical Amharic/Geez words from the lyric sheet (1 to maxWordsPerLine words).',
-          },
-          confidence: {
-            type: Type.STRING,
-            enum: ['high', 'medium', 'low'],
-            description: 'Alignment confidence.',
-          },
-          isChorus: {
-            type: Type.BOOLEAN,
-            description: 'True if this line belongs to the chorus (Azmach).',
-          },
-          note: {
-            type: Type.STRING,
-            description: 'Short explanation when medium/low confidence, repeated line, or split phrase.',
-          },
+        }
+      : {}),
+    text: {
+      type: Type.STRING,
+      description:
+        'Exact canonical Amharic/Geez words from the lyric sheet (1 to maxWordsPerLine words).',
+    },
+    confidence: {
+      type: Type.STRING,
+      enum: ['high', 'medium', 'low'],
+      description: 'Alignment confidence.',
+    },
+    isChorus: {
+      type: Type.BOOLEAN,
+      description: 'True if this line belongs to the chorus (Azmach).',
+    },
+    note: {
+      type: Type.STRING,
+      description:
+        'Short explanation when medium/low confidence, repeated line, or split phrase.',
+    },
+  };
+
+  return {
+    type: Type.OBJECT,
+    properties: {
+      lines: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties,
+          required: ['startSec', 'text', 'confidence'],
         },
-        required: ['startSec', 'text', 'confidence'],
       },
     },
-  },
-  required: ['lines'],
-};
+    required: ['lines'],
+  };
+}
 
 function mapThinkingLevel(level: AppThinkingLevel): ThinkingLevel {
   return level === 'low' ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM;
@@ -317,6 +308,7 @@ export interface AlignHymnOptions {
     reason: string
   ) => void;
   onModelUsed?: (model: AlignerModel) => void;
+  onProgress?: (statusText: string) => void;
 }
 
 export async function alignHymnLyrics(options: AlignHymnOptions): Promise<SyncedLine[]> {
@@ -417,21 +409,55 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
             }
           );
         } else {
-          const response = await withRateLimitRetry(
-            () =>
-              ai.models.generateContent({
+          const responseSchema = buildAlignmentResponseSchema(
+            Boolean(options.interludeTag?.trim())
+          );
+          rawText = await withRateLimitRetry(
+            async () => {
+              const config = {
+                abortSignal: signal,
+                thinkingConfig: {
+                  thinkingLevel: mapThinkingLevel(options.thinkingLevel),
+                },
+                maxOutputTokens: 16384,
+                responseMimeType: 'application/json',
+                responseSchema,
+              };
+              if (typeof ai.models.generateContentStream === 'function') {
+                const stream = await ai.models.generateContentStream({
+                  model: candidateModel,
+                  contents: contents as never,
+                  config,
+                });
+                let collected = '';
+                let streamedStarted = false;
+                let lastReportedAt = 0;
+                for await (const chunk of stream) {
+                  throwIfAborted(signal);
+                  if (chunk.text) {
+                    collected += chunk.text;
+                    const lineEstimate = (collected.match(/"startSec"/g) ?? []).length;
+                    const now = Date.now();
+                    if (!streamedStarted || now - lastReportedAt >= 2000) {
+                      streamedStarted = true;
+                      lastReportedAt = now;
+                      options.onProgress?.(
+                        lineEstimate > 0
+                          ? `Receiving ${lineEstimate} aligned line(s) from ${candidateModel}…`
+                          : `Receiving response from ${candidateModel}…`
+                      );
+                    }
+                  }
+                }
+                return collected.trim();
+              }
+              const response = await ai.models.generateContent({
                 model: candidateModel,
                 contents: contents as never,
-                config: {
-                  abortSignal: signal,
-                  thinkingConfig: {
-                    thinkingLevel: mapThinkingLevel(options.thinkingLevel),
-                  },
-                  maxOutputTokens: 16384,
-                  responseMimeType: 'application/json',
-                  responseSchema: ALIGNMENT_RESPONSE_SCHEMA,
-                },
-              }),
+                config,
+              });
+              return response.text?.trim() ?? '';
+            },
             {
               maxAttempts: isLastModel ? 3 : 1,
               baseDelayMs:
@@ -441,7 +467,6 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
               onRetryResume: options.onRetryResume,
             }
           );
-          rawText = response.text?.trim();
         }
         throwIfAborted(signal);
         modelUsed = candidateModel;

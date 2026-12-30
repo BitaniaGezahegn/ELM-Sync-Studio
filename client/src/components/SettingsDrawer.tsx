@@ -252,8 +252,8 @@ export function SettingsDrawer({
                   }
                   className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
                 >
-                  <option value="low">low (Fast — Recommended)</option>
-                  <option value="medium">medium (Deep Thinking — Slower)</option>
+                  <option value="medium">medium (Recommended)</option>
+                  <option value="low">low (Faster)</option>
                 </select>
               </div>
               <div>

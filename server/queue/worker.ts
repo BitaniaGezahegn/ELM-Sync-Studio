@@ -50,6 +50,11 @@ export class QueueManager extends EventEmitter {
   private pendingRequests = new Map<string, PendingAlignmentRequest>();
   private activeJob: { hymnId: string; jobId: number; controller: AbortController } | null =
     null;
+  private prefetchJob: {
+    hymnId: string;
+    controller: AbortController;
+    promise: Promise<void>;
+  } | null = null;
   private nextJobId = 1;
   private lastModelCallAt = new Map<string, number>();
   private runtime: QueueRuntimeStatus = {
@@ -336,6 +341,10 @@ export class QueueManager extends EventEmitter {
       this.clearRetryTimer();
       this.activeJob.controller.abort(new CancelledError('Cancelled by user'));
     }
+    if (this.prefetchJob?.hymnId === id) {
+      this.prefetchJob.controller.abort(new CancelledError('Cancelled by user'));
+      this.prefetchJob = null;
+    }
 
     const updated: HymnItem = {
       ...current,
@@ -357,6 +366,10 @@ export class QueueManager extends EventEmitter {
     if (this.activeJob?.hymnId === id) {
       this.clearRetryTimer();
       this.activeJob.controller.abort(new CancelledError('Hymn deleted'));
+    }
+    if (this.prefetchJob?.hymnId === id) {
+      this.prefetchJob.controller.abort(new CancelledError('Hymn deleted'));
+      this.prefetchJob = null;
     }
     await this.persist();
     this.emitSse({ type: 'hymn_deleted', id });
@@ -479,11 +492,75 @@ export class QueueManager extends EventEmitter {
     }
   }
 
+  private startNextQueuedAsrPrefetch(currentHymnId: string): void {
+    if (this.prefetchJob) return;
+    const nextCandidate = [...this.hymns]
+      .reverse()
+      .find(
+        (h) =>
+          h.id !== currentHymnId &&
+          h.status === 'queued' &&
+          !h.asrCached &&
+          this.pendingRequests.get(h.id)?.mode !== 'audio_direct'
+      );
+    if (!nextCandidate) return;
+
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const targetId = nextCandidate.id;
+
+    const promise = (async () => {
+      try {
+        const cached = await raceWithAbort(
+          hasCachedAsrAny(nextCandidate.audioSha256),
+          signal
+        );
+        if (cached || signal.aborted) return;
+
+        const audioPath = await raceWithAbort(
+          ensureAudioFileLocal(nextCandidate.audioStoredFile),
+          signal
+        );
+        if (!audioPath || signal.aborted) return;
+
+        const res = await raceWithAbort(
+          transcribeAudioWithCache({
+            filePath: audioPath,
+            mimeType: nextCandidate.audioMimeType,
+            sha256: nextCandidate.audioSha256,
+            durationMs: nextCandidate.audioDurationMs,
+            signal,
+          }),
+          signal
+        );
+        if (!res.fromCache) {
+          this.lastModelCallAt.set('gemini-3.5-transcribe', Date.now());
+        }
+        const live = this.hymns.find((h) => h.id === targetId);
+        if (live && live.status === 'queued' && !live.asrCached) {
+          await this.patchHymnInternal(targetId, { asrCached: true }, false);
+        }
+      } catch {
+        // Best-effort prefetch; foreground worker handles any real errors/retries cleanly
+      } finally {
+        if (this.prefetchJob?.hymnId === targetId) {
+          this.prefetchJob = null;
+        }
+      }
+    })();
+
+    this.prefetchJob = { hymnId: targetId, controller, promise };
+  }
+
   private async processSingleHymn(
     hymnId: string,
     mode: AlignmentRequestMode,
     useHistoryContext = true
   ): Promise<void> {
+    if (this.prefetchJob?.hymnId === hymnId) {
+      await this.prefetchJob.promise.catch(() => {});
+    }
+
     const getLive = () => this.hymns.find((h) => h.id === hymnId);
     const current = getLive();
     if (!current || current.status !== 'queued') return;
@@ -603,6 +680,8 @@ export class QueueManager extends EventEmitter {
         waitSecondsRemaining: 0,
       });
 
+      this.startNextQueuedAsrPrefetch(hymnId);
+
       let activeAlignModel = this.config.alignerModel;
       const directAudioPath =
         mode === 'audio_direct' ? await requireAudioPath() : undefined;
@@ -646,6 +725,15 @@ export class QueueManager extends EventEmitter {
           },
           onModelUsed: (usedModel) => {
             activeAlignModel = usedModel;
+          },
+          onProgress: (statusText) => {
+            if (!this.isJobActive(jobId, signal)) return;
+            this.setRuntime({
+              activeHymnId: hymnId,
+              stage: 'aligning',
+              message: `${current.title}: ${statusText}`,
+              waitSecondsRemaining: 0,
+            });
           },
         }),
         signal
