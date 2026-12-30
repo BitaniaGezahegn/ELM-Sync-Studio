@@ -7,10 +7,12 @@ import {
   type SimplePatternMode,
 } from '../../../shared/lyricParser.js';
 import type {
+  AlignerModel,
   AppConfig,
   AppVersionInfo,
   ParsedLyrics,
 } from '../../../shared/types.js';
+import { AiModelSelect } from './AiModelSelect.js';
 import { ParsedStructureView } from './ParsedStructureView.js';
 
 interface SettingsDrawerProps {
@@ -66,6 +68,7 @@ export function SettingsDrawer({
     useState<SimplePatternMode>('contains');
 
   const [advancedRegexMode, setAdvancedRegexMode] = useState(false);
+  const [customOpenRouterSlug, setCustomOpenRouterSlug] = useState('');
   const [showTestJson, setShowTestJson] = useState(false);
   const [sampleInput, setSampleInput] = useState(SAMPLE_TEST_LYRICS);
   const [testResult, setTestResult] = useState<ParsedLyrics | null>(null);
@@ -172,31 +175,42 @@ export function SettingsDrawer({
                 <label className="block text-xs text-slate-400 mb-1">
                   Alignment Model
                 </label>
-                <select
+                <AiModelSelect
                   value={draft.alignerModel}
-                  onChange={(e) =>
+                  hasOpenRouterKey={versionInfo?.hasOpenRouterKey ?? true}
+                  onChange={(model: AlignerModel) =>
                     setDraft({
                       ...draft,
-                      alignerModel: e.target.value as AppConfig['alignerModel'],
+                      alignerModel: model,
                     })
                   }
-                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
-                >
-                  <option value="gemini-3.8-flash">
-                    gemini-3.8-flash (Best + Auto Fallback)
-                  </option>
-                  <option value="gemini-4-hydrogen">
-                    gemini-4-hydrogen (Gemini 4 + Auto Fallback)
-                  </option>
-                  <option value="gemini-3.7-flash">gemini-3.7-flash</option>
-                  <option value="gemini-3.5-flash">gemini-3.5-flash</option>
-                  <option value="gemini-2.5-flash">
-                    gemini-2.5-flash (Stable Capacity)
-                  </option>
-                  <option value="gemini-3.5-flash-lite">
-                    gemini-3.5-flash-lite (High Free Quota)
-                  </option>
-                </select>
+                  className="w-full"
+                />
+                <div className="mt-1.5 flex gap-1.5">
+                  <input
+                    type="text"
+                    value={customOpenRouterSlug}
+                    onChange={(e) => setCustomOpenRouterSlug(e.target.value)}
+                    placeholder="Custom OpenRouter ID e.g. qwen/qwen3-32b:free"
+                    className="flex-1 min-w-0 px-2 py-1 text-[11px] rounded bg-slate-950 border border-slate-800 text-slate-200"
+                  />
+                  <button
+                    type="button"
+                    disabled={!customOpenRouterSlug.trim()}
+                    onClick={() => {
+                      const raw = customOpenRouterSlug.trim().replace(/^openrouter:/, '');
+                      if (!raw) return;
+                      setDraft({
+                        ...draft,
+                        alignerModel: `openrouter:${raw}`,
+                      });
+                      setCustomOpenRouterSlug('');
+                    }}
+                    className="px-2 py-1 text-[11px] rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-amber-300"
+                  >
+                    Use
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="block text-xs text-slate-400 mb-1">

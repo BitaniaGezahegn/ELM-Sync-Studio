@@ -1,6 +1,8 @@
 import { Menu, Plus, RefreshCw, Settings } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { formatAlignerModelLabel } from '../../shared/aiModels.js';
 import type {
+  AlignerModel,
   AppConfig,
   AppVersionInfo,
   HymnItem,
@@ -26,6 +28,7 @@ import {
   uploadHymn,
 } from './api.js';
 import { AddHymnModal } from './components/AddHymnModal.js';
+import { AiModelSelect } from './components/AiModelSelect.js';
 import { SettingsDrawer } from './components/SettingsDrawer.js';
 import { SidebarQueue } from './components/SidebarQueue.js';
 import { SyncStudio } from './components/SyncStudio.js';
@@ -395,6 +398,7 @@ export default function App() {
           hymn={selectedHymn}
           runtime={runtime}
           config={config}
+          hasOpenRouterKey={versionInfo.hasOpenRouterKey ?? true}
           maxWordsPerLine={config?.maxWordsPerLine ?? 6}
           onPatch={handlePatch}
           onSaveConfig={handleSaveConfig}
@@ -416,8 +420,22 @@ export default function App() {
             ELM Mezmur Sync Studio
           </h2>
           <p className="text-sm text-slate-400 max-w-md mt-2">
-            Drop an Ethiopian Orthodox mezmur audio file and paste its Telegram Amharic/Ge&apos;ez lyrics to generate accurate, pacing-aware ELM <code>.lrc</code> files on the free Gemini tier.
+            Drop an Ethiopian Orthodox mezmur audio file and paste its Telegram Amharic/Ge&apos;ez lyrics to generate accurate, pacing-aware ELM <code>.lrc</code> files on the free Gemini &amp; OpenRouter tiers.
           </p>
+          {config && (
+            <div className="mt-4 flex flex-col items-center gap-1.5">
+              <span className="text-[11px] text-slate-400">Active Alignment AI</span>
+              <AiModelSelect
+                value={config.alignerModel}
+                hasOpenRouterKey={versionInfo.hasOpenRouterKey ?? true}
+                onChange={(nextModel: AlignerModel) => {
+                  void handleSaveConfig({ ...config, alignerModel: nextModel }).then(() => {
+                    setToast(`AI model set to ${formatAlignerModelLabel(nextModel)}`);
+                  });
+                }}
+              />
+            </div>
+          )}
           <button
             type="button"
             onClick={() => setAddOpen(true)}

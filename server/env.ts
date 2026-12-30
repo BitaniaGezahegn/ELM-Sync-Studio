@@ -23,3 +23,14 @@ export function getGoogleApiKey(): string {
   }
   return key.trim();
 }
+
+export function getOpenRouterApiKey(): string | null {
+  loadEnv();
+  const key = process.env.OPENROUTER_API_KEY;
+  if (!key || !key.trim()) return null;
+  return key.trim();
+}
+
+export function hasOpenRouterApiKey(): boolean {
+  return getOpenRouterApiKey() !== null;
+}

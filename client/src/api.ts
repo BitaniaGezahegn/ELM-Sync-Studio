@@ -17,10 +17,15 @@ export interface HymnsListResponse {
 export async function fetchAppVersion(): Promise<AppVersionInfo> {
   const res = await fetch('/api/health', { cache: 'no-store' });
   if (!res.ok) throw new Error('Failed to load app version');
-  const data = (await res.json()) as { version?: string; commit?: string };
+  const data = (await res.json()) as {
+    version?: string;
+    commit?: string;
+    hasOpenRouterKey?: boolean;
+  };
   return {
     version: data.version || __APP_VERSION__,
     commit: data.commit,
+    hasOpenRouterKey: data.hasOpenRouterKey,
   };
 }
 

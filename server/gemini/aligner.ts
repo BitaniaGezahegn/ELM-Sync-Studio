@@ -8,6 +8,10 @@ import {
   hasLongerLinesInstruction,
   resolveEffectiveMaxWords,
 } from '../../shared/aiPresets.js';
+import {
+  isOpenRouterModel,
+  stripOpenRouterPrefix,
+} from '../../shared/aiModels.js';
 import { formatParsedLyricsForPrompt } from '../../shared/lyricParser.js';
 import { postProcessAlignedLines } from '../../shared/postProcessor.js';
 import type {
@@ -19,6 +23,11 @@ import type {
   ThinkingLevel as AppThinkingLevel,
 } from '../../shared/types.js';
 import { inferAudioMimeType } from '../audioInfo.js';
+import { hasOpenRouterApiKey } from '../env.js';
+import {
+  callOpenRouterAlignment,
+  extractJsonObjectText,
+} from '../providers/openrouter.js';
 import { getGenAIClient } from './client.js';
 import {
   extractErrorStatus,
@@ -38,12 +47,45 @@ const ALIGNER_FALLBACK_ORDER: AlignerModel[] = [
   'gemini-3.5-flash-lite',
 ];
 
+const OPENROUTER_FALLBACK_ORDER: AlignerModel[] = [
+  'openrouter:google/gemma-4-31b-it:free',
+  'openrouter:openrouter/free',
+];
+
 export function buildAlignerModelChain(
   primary: AlignerModel,
-  autoFallback = true
+  autoFallback = true,
+  opts?: { includeOpenRouter?: boolean; isDirectAudio?: boolean }
 ): AlignerModel[] {
-  if (!autoFallback) return [primary];
-  return [primary, ...ALIGNER_FALLBACK_ORDER.filter((m) => m !== primary)];
+  const isDirectAudio = opts?.isDirectAudio ?? false;
+  const includeOpenRouter =
+    !isDirectAudio && (opts?.includeOpenRouter ?? hasOpenRouterApiKey());
+
+  if (!autoFallback) {
+    if (isDirectAudio && isOpenRouterModel(primary)) {
+      return ['gemini-3.8-flash'];
+    }
+    return [primary];
+  }
+
+  const rawChain: AlignerModel[] = isOpenRouterModel(primary)
+    ? [primary, 'openrouter:openrouter/free', ...OPENROUTER_FALLBACK_ORDER, ...ALIGNER_FALLBACK_ORDER]
+    : [
+        primary,
+        ...ALIGNER_FALLBACK_ORDER,
+        ...(includeOpenRouter ? OPENROUTER_FALLBACK_ORDER : []),
+      ];
+
+  const seen = new Set<AlignerModel>();
+  const deduped: AlignerModel[] = [];
+  for (const m of rawChain) {
+    if (isDirectAudio && isOpenRouterModel(m)) continue;
+    if (!seen.has(m)) {
+      seen.add(m);
+      deduped.push(m);
+    }
+  }
+  return deduped;
 }
 
 const AlignmentOutputZod = z.object({
@@ -318,9 +360,10 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
 
     const modelChain = buildAlignerModelChain(
       options.model,
-      options.autoFallback ?? true
+      options.autoFallback ?? true,
+      { isDirectAudio }
     );
-    let response: { text?: string } | undefined;
+    let rawText: string | undefined;
     let modelUsed: AlignerModel = options.model;
     let lastError: unknown;
 
@@ -329,30 +372,51 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
       const candidateModel = modelChain[i];
       const isLastModel = i === modelChain.length - 1;
       try {
-        response = await withRateLimitRetry(
-          () =>
-            ai.models.generateContent({
-              model: candidateModel,
-              contents: contents as never,
-              config: {
-                abortSignal: signal,
-                thinkingConfig: {
-                  thinkingLevel: mapThinkingLevel(options.thinkingLevel),
+        if (isOpenRouterModel(candidateModel) && typeof contents === 'string') {
+          const promptText = contents;
+          rawText = await withRateLimitRetry(
+            () =>
+              callOpenRouterAlignment({
+                model: stripOpenRouterPrefix(candidateModel),
+                prompt: promptText,
+                signal,
+              }),
+            {
+              maxAttempts: isLastModel ? 4 : 2,
+              baseDelayMs:
+                options.retryBaseDelayMs ?? (isLastModel ? 5000 : 2500),
+              signal,
+              onRetry: options.onRetry,
+              onRetryResume: options.onRetryResume,
+            }
+          );
+        } else {
+          const response = await withRateLimitRetry(
+            () =>
+              ai.models.generateContent({
+                model: candidateModel,
+                contents: contents as never,
+                config: {
+                  abortSignal: signal,
+                  thinkingConfig: {
+                    thinkingLevel: mapThinkingLevel(options.thinkingLevel),
+                  },
+                  maxOutputTokens: 16384,
+                  responseMimeType: 'application/json',
+                  responseSchema: ALIGNMENT_RESPONSE_SCHEMA,
                 },
-                maxOutputTokens: 16384,
-                responseMimeType: 'application/json',
-                responseSchema: ALIGNMENT_RESPONSE_SCHEMA,
-              },
-            }),
-          {
-            maxAttempts: isLastModel ? 4 : 3,
-            baseDelayMs:
-              options.retryBaseDelayMs ?? (isLastModel ? 5000 : 3000),
-            signal,
-            onRetry: options.onRetry,
-            onRetryResume: options.onRetryResume,
-          }
-        );
+              }),
+            {
+              maxAttempts: isLastModel ? 4 : 3,
+              baseDelayMs:
+                options.retryBaseDelayMs ?? (isLastModel ? 5000 : 3000),
+              signal,
+              onRetry: options.onRetry,
+              onRetryResume: options.onRetryResume,
+            }
+          );
+          rawText = response.text?.trim();
+        }
         throwIfAborted(signal);
         modelUsed = candidateModel;
         break;
@@ -386,18 +450,16 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
       }
     }
 
-    if (!response) {
-      throw lastError ?? new Error(`All alignment models failed.`);
+    if (!rawText) {
+      if (lastError) throw lastError;
+      throw new Error(`Model ${modelUsed} returned an empty alignment response.`);
     }
 
     options.onModelUsed?.(modelUsed);
 
-    const rawText = response.text?.trim();
-    if (!rawText) {
-      throw new Error(`Model ${modelUsed} returned an empty alignment response.`);
-    }
-
-    const parsedJson = AlignmentOutputZod.parse(JSON.parse(rawText));
+    const parsedJson = AlignmentOutputZod.parse(
+      JSON.parse(extractJsonObjectText(rawText))
+    );
     const rawLines = parsedJson.lines.map((line) => ({
       startMs: Math.round(line.startSec * 1000),
       endMs: typeof line.endSec === 'number' ? Math.round(line.endSec * 1000) : undefined,

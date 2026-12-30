@@ -1,7 +1,20 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { GEMINI_ALIGNER_OPTIONS } from '../../shared/aiModels.js';
 import { parseRawLyrics } from '../../shared/lyricParser.js';
+import type { AlignerModel } from '../../shared/types.js';
 import type { QueueManager } from '../queue/worker.js';
+
+const GEMINI_ALIGNER_IDS = new Set(GEMINI_ALIGNER_OPTIONS.map((m) => m.id));
+const OPENROUTER_MODEL_REGEX = /^openrouter:[A-Za-z0-9_.:/-]+$/;
+
+const AlignerModelSchema = z
+  .string()
+  .refine(
+    (val): val is AlignerModel =>
+      GEMINI_ALIGNER_IDS.has(val) || OPENROUTER_MODEL_REGEX.test(val),
+    { message: 'Unsupported alignment model' }
+  );
 
 const MarkerRulesSchema = z.object({
   chorusDefinitionMarkers: z.array(z.string()),
@@ -14,14 +27,7 @@ const MarkerRulesSchema = z.object({
 
 const ConfigSchema = z.object({
   markerRules: MarkerRulesSchema,
-  alignerModel: z.enum([
-    'gemini-3.8-flash',
-    'gemini-4-hydrogen',
-    'gemini-3.7-flash',
-    'gemini-3.5-flash',
-    'gemini-2.5-flash',
-    'gemini-3.5-flash-lite',
-  ]),
+  alignerModel: AlignerModelSchema,
   ocrModel: z
     .enum(['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite'])
     .optional()

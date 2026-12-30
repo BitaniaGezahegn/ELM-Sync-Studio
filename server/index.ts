@@ -2,7 +2,7 @@ import express from 'express';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadEnv } from './env.js';
+import { hasOpenRouterApiKey, loadEnv } from './env.js';
 import { QueueManager } from './queue/worker.js';
 import { createConfigRouter } from './routes/config.js';
 import { createEventsRouter } from './routes/events.js';
@@ -30,6 +30,7 @@ export async function createApp() {
       commit: versionInfo.commit,
       node: process.version,
       hasApiKey: Boolean(process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY),
+      hasOpenRouterKey: hasOpenRouterApiKey(),
       storage: isR2Enabled() ? 'r2' : 'local',
     });
   });

@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { formatAlignerModelLabel } from '../../../shared/aiModels.js';
 import {
   applyChorusSplitEdit,
   applyChorusTextEdit,
@@ -35,12 +36,14 @@ import {
   formatTimestampMs,
 } from '../../../shared/lrcFormatter.js';
 import type {
+  AlignerModel,
   AppConfig,
   HymnItem,
   QueueRuntimeStatus,
   SyncedLine,
 } from '../../../shared/types.js';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.js';
+import { AiModelSelect } from './AiModelSelect.js';
 import { AiNoteComposer } from './AiNoteComposer.js';
 import { AudioBar } from './AudioBar.js';
 import { ExportMenu } from './ExportMenu.js';
@@ -51,6 +54,7 @@ interface SyncStudioProps {
   hymn: HymnItem;
   runtime: QueueRuntimeStatus;
   config: AppConfig | null;
+  hasOpenRouterKey?: boolean;
   maxWordsPerLine: number;
   onPatch: (
     id: string,
@@ -84,6 +88,7 @@ export function SyncStudio({
   hymn,
   runtime,
   config,
+  hasOpenRouterKey = true,
   maxWordsPerLine,
   onPatch,
   onSaveConfig,
@@ -561,6 +566,14 @@ export function SyncStudio({
                 Auto-transcribed (No lyric sheet)
               </button>
             )}
+            {hymn.lastAlignerModel && (
+              <span
+                title={`Last aligned with ${hymn.lastAlignerModel}`}
+                className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400 text-[11px]"
+              >
+                AI: {formatAlignerModelLabel(hymn.lastAlignerModel)}
+              </span>
+            )}
           </div>
           <span className="text-slate-500 truncate">{hymn.audioFileName}</span>
         </div>
@@ -587,6 +600,20 @@ export function SyncStudio({
       {/* Quick Tools Bar */}
       <div className="px-3 sm:px-5 py-2 border-b border-slate-800 bg-slate-900/30 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 text-xs">
         <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto sm:flex-wrap pb-1 sm:pb-0">
+          {config && (
+            <AiModelSelect
+              compact
+              value={config.alignerModel}
+              hasOpenRouterKey={hasOpenRouterKey}
+              onChange={(nextModel: AlignerModel) => {
+                void onSaveConfig({ ...config, alignerModel: nextModel }).then(() => {
+                  onNotify?.(`AI model set to ${formatAlignerModelLabel(nextModel)}`);
+                });
+              }}
+              className="shrink-0 max-w-[210px]"
+            />
+          )}
+
           <button
             type="button"
             disabled={isBusy}
