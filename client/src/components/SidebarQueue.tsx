@@ -6,6 +6,7 @@ import {
   Download,
   Loader2,
   Plus,
+  RefreshCw,
   Rocket,
   Search,
   Settings,
@@ -33,6 +34,7 @@ interface SidebarQueueProps {
   onCloseMobile?: () => void;
   onCancel: (id: string) => void;
   onDelete: (id: string) => void;
+  onRetryErrors: () => void;
   onToggleReleased: (id: string, released: boolean) => void;
   onMarkAllReadyReleased: (ids: string[]) => void;
   onBulkExport: (scope: 'ready' | 'all_synced' | 'unreleased_ready') => void;
@@ -101,6 +103,7 @@ export function SidebarQueue({
   onCloseMobile,
   onCancel,
   onDelete,
+  onRetryErrors,
   onToggleReleased,
   onMarkAllReadyReleased,
   onBulkExport,
@@ -134,6 +137,7 @@ export function SidebarQueue({
   }, [hymns, search, filter, releaseFilter]);
 
   const readyHymns = hymns.filter((h) => h.status === 'ready');
+  const errorCount = hymns.filter((h) => h.status === 'error').length;
   const readyCount = readyHymns.length;
   const releasedCount = hymns.filter((h) => Boolean(h.released)).length;
   const unreleasedCount = hymns.length - releasedCount;
@@ -411,6 +415,16 @@ export function SidebarQueue({
       </div>
 
       <div className="p-3 border-t border-slate-800 bg-slate-900/90 space-y-1.5">
+        {errorCount > 0 && (
+          <button
+            type="button"
+            onClick={onRetryErrors}
+            className="w-full py-1.5 px-2.5 rounded-md border border-rose-700/70 bg-rose-950/60 hover:bg-rose-900/60 text-xs text-rose-200 flex items-center justify-center gap-1.5 transition"
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-rose-300" />
+            Retry Errors ({errorCount})
+          </button>
+        )}
         {unreleasedReadyIds.length > 0 && unreleasedReadyIds.length < readyCount && (
           <button
             type="button"

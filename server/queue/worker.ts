@@ -206,6 +206,30 @@ export class QueueManager extends EventEmitter {
     return updated;
   }
 
+  async retryAllErrors(): Promise<HymnItem[]> {
+    const now = new Date().toISOString();
+    const retried: HymnItem[] = [];
+    this.hymns = this.hymns.map((h) => {
+      if (h.status !== 'error') return h;
+      const next: HymnItem = {
+        ...h,
+        status: 'queued',
+        errorMessage: undefined,
+        updatedAt: now,
+      };
+      retried.push(next);
+      return next;
+    });
+    if (retried.length > 0) {
+      await this.persist();
+      for (const hymn of retried) {
+        this.emitSse({ type: 'hymn_updated', hymn });
+      }
+      void this.triggerLoop();
+    }
+    return retried;
+  }
+
   async restoreHistorySnapshot(
     id: string,
     snapshotId: string
@@ -547,6 +571,7 @@ export class QueueManager extends EventEmitter {
         waitSecondsRemaining: 0,
       });
 
+      let activeAlignModel = this.config.alignerModel;
       const lines = await raceWithAbort(
         alignHymnLyrics({
           parsedLyrics,
@@ -570,9 +595,23 @@ export class QueueManager extends EventEmitter {
             this.setRuntime({
               activeHymnId: hymnId,
               stage: 'aligning',
-              message: `Aligning "${current.title}" via ${this.config.alignerModel} (attempt ${attempt}/${max})…`,
+              message: `Aligning "${current.title}" via ${activeAlignModel} (attempt ${attempt}/${max})…`,
               waitSecondsRemaining: 0,
             });
+          },
+          onModelFallback: (fromModel, toModel, reason) => {
+            if (!this.isJobActive(jobId, signal)) return;
+            this.clearRetryTimer();
+            activeAlignModel = toModel;
+            this.setRuntime({
+              activeHymnId: hymnId,
+              stage: 'aligning',
+              message: `${fromModel} busy (${reason}) — switching "${current.title}" to ${toModel}…`,
+              waitSecondsRemaining: 0,
+            });
+          },
+          onModelUsed: (usedModel) => {
+            activeAlignModel = usedModel;
           },
         }),
         signal
@@ -607,7 +646,7 @@ export class QueueManager extends EventEmitter {
         status: needsReview ? 'needs_review' : 'ready',
         errorMessage: undefined,
         lastAlignmentMode: mode,
-        lastAlignerModel: this.config.alignerModel,
+        lastAlignerModel: activeAlignModel,
         lastAlignmentAiNote: live.aiNote?.trim() || undefined,
         lastAlignedAt: now,
         alignmentHistory: nextHistory,

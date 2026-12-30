@@ -366,6 +366,11 @@ export function createHymnsRouter(queue: QueueManager): Router {
     }
   });
 
+  router.post('/retry-errors', async (_req, res) => {
+    const retried = await queue.retryAllErrors();
+    res.json({ retried });
+  });
+
   router.post('/bulk-release', async (req, res) => {
     const parsed = BulkReleaseSchema.safeParse(req.body);
     if (!parsed.success) {

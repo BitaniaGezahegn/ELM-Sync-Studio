@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { alignHymnLyrics } from '../server/gemini/aligner.js';
+import {
+  alignHymnLyrics,
+  buildAlignerModelChain,
+} from '../server/gemini/aligner.js';
 import { extractLyricsFromImages } from '../server/gemini/ocrLyrics.js';
 import { DEFAULT_CONFIG } from '../server/store.js';
 import { parseRawLyrics } from '../shared/lyricParser.js';
@@ -103,5 +106,62 @@ describe('No-Lyrics auto-transcribe and image OCR lyrics extraction', () => {
     await expect(extractLyricsFromImages({ images: [], aiClient: mockAi })).rejects.toThrow(
       'At least one image is required'
     );
+  });
+
+  it('falls back across Gemini models when primary alignment model returns 503', async () => {
+    expect(buildAlignerModelChain('gemini-3.8-flash').slice(0, 3)).toEqual([
+      'gemini-3.8-flash',
+      'gemini-4-hydrogen',
+      'gemini-3.7-flash',
+    ]);
+
+    const parsed = parseRawLyrics('በስምህ ታምኛለሁ\n', DEFAULT_CONFIG.markerRules);
+    const mockGenerateContent = vi.fn().mockImplementation(async (req: { model: string }) => {
+      if (req.model === 'gemini-3.8-flash') {
+        throw Object.assign(
+          new Error(
+            '{"error":{"code":503,"message":"High demand","status":"UNAVAILABLE"}}'
+          ),
+          { status: 503 }
+        );
+      }
+      return {
+        text: JSON.stringify({
+          lines: [{ startSec: 1.0, text: 'በስምህ ታምኛለሁ', confidence: 'high' }],
+        }),
+      };
+    });
+
+    const fallbacks: Array<[string, string, string]> = [];
+    let usedModel = '';
+
+    const lines = await alignHymnLyrics({
+      parsedLyrics: parsed,
+      audioDurationMs: 20000,
+      model: 'gemini-3.8-flash',
+      thinkingLevel: 'medium',
+      maxWordsPerLine: 6,
+      pauseSplitThresholdMs: 900,
+      retryBaseDelayMs: 1,
+      transcript: {
+        audioSha256: 'xyz',
+        model: 'gemini-3.5-transcribe',
+        audioDurationMs: 20000,
+        fullText: 'በስምህ ታምኛለሁ',
+        words: [{ word: 'በስምህ', startMs: 1000, endMs: 1500 }],
+        createdAt: new Date().toISOString(),
+      },
+      aiClient: { models: { generateContent: mockGenerateContent } } as never,
+      onModelFallback: (from, to, reason) => fallbacks.push([from, to, reason]),
+      onModelUsed: (m) => {
+        usedModel = m;
+      },
+    });
+
+    expect(lines).toHaveLength(1);
+    expect(usedModel).toBe('gemini-4-hydrogen');
+    expect(fallbacks).toEqual([
+      ['gemini-3.8-flash', 'gemini-4-hydrogen', '503 high demand'],
+    ]);
   });
 });

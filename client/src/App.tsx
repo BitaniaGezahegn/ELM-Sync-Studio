@@ -20,6 +20,7 @@ import {
   patchHymn,
   realignHymn,
   restoreHistorySnapshotApi,
+  retryAllErrorHymns,
   saveAppConfig,
   subscribeQueueEvents,
   uploadHymn,
@@ -186,6 +187,15 @@ export default function App() {
     setToast(`Marked ${updated.length} mezmur(s) as Released`);
   };
 
+  const handleRetryErrors = async () => {
+    const retried = await retryAllErrorHymns();
+    if (retried.length > 0) {
+      const byId = new Map(retried.map((h) => [h.id, h]));
+      setHymns((prev) => prev.map((h) => byId.get(h.id) ?? h));
+      setToast(`Re-queued ${retried.length} errored hymn(s)`);
+    }
+  };
+
   const handleRealign = async (
     id: string,
     mode: 'asr' | 'audio_direct',
@@ -336,6 +346,7 @@ export default function App() {
           onOpenSettings={() => setSettingsOpen(true)}
           onCancel={(id) => void handleCancel(id)}
           onDelete={(id) => void handleDelete(id)}
+          onRetryErrors={() => void handleRetryErrors()}
           onToggleReleased={(id, released) => void handlePatch(id, { released })}
           onMarkAllReadyReleased={(ids) => void handleMarkAllReadyReleased(ids)}
           onBulkExport={(scope) => void handleBulkExport(scope)}
@@ -370,6 +381,7 @@ export default function App() {
               onCloseMobile={() => setMobileQueueOpen(false)}
               onCancel={(id) => void handleCancel(id)}
               onDelete={(id) => void handleDelete(id)}
+              onRetryErrors={() => void handleRetryErrors()}
               onToggleReleased={(id, released) => void handlePatch(id, { released })}
               onMarkAllReadyReleased={(ids) => void handleMarkAllReadyReleased(ids)}
               onBulkExport={(scope) => void handleBulkExport(scope)}

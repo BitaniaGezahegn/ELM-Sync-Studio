@@ -21,11 +21,30 @@ import type {
 import { inferAudioMimeType } from '../audioInfo.js';
 import { getGenAIClient } from './client.js';
 import {
+  extractErrorStatus,
+  isRetryableError,
   throwIfAborted,
   withRateLimitRetry,
   type RetryStatusUpdate,
 } from './retry.js';
 import { uploadAudioAndWait } from './transcribe.js';
+
+const ALIGNER_FALLBACK_ORDER: AlignerModel[] = [
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.7-flash',
+  'gemini-3.5-flash',
+  'gemini-2.5-flash',
+  'gemini-3.5-flash-lite',
+];
+
+export function buildAlignerModelChain(
+  primary: AlignerModel,
+  autoFallback = true
+): AlignerModel[] {
+  if (!autoFallback) return [primary];
+  return [primary, ...ALIGNER_FALLBACK_ORDER.filter((m) => m !== primary)];
+}
 
 const AlignmentOutputZod = z.object({
   lines: z.array(
@@ -220,8 +239,16 @@ export interface AlignHymnOptions {
   historyContext?: AlignmentHistoryContext;
   aiClient?: GoogleGenAI;
   signal?: AbortSignal;
+  autoFallback?: boolean;
+  retryBaseDelayMs?: number;
   onRetry?: (update: RetryStatusUpdate) => void;
   onRetryResume?: (nextAttempt: number, maxAttempts: number) => void;
+  onModelFallback?: (
+    fromModel: AlignerModel,
+    toModel: AlignerModel,
+    reason: string
+  ) => void;
+  onModelUsed?: (model: AlignerModel) => void;
 }
 
 export async function alignHymnLyrics(options: AlignHymnOptions): Promise<SyncedLine[]> {
@@ -289,29 +316,85 @@ export async function alignHymnLyrics(options: AlignHymnOptions): Promise<Synced
       ];
     }
 
-    throwIfAborted(signal);
-    const response = await withRateLimitRetry(
-      () =>
-        ai.models.generateContent({
-          model: options.model,
-          contents: contents as never,
-          config: {
-            abortSignal: signal,
-            thinkingConfig: {
-              thinkingLevel: mapThinkingLevel(options.thinkingLevel),
-            },
-            maxOutputTokens: 16384,
-            responseMimeType: 'application/json',
-            responseSchema: ALIGNMENT_RESPONSE_SCHEMA,
-          },
-        }),
-      { onRetry: options.onRetry, onRetryResume: options.onRetryResume, signal }
+    const modelChain = buildAlignerModelChain(
+      options.model,
+      options.autoFallback ?? true
     );
-    throwIfAborted(signal);
+    let response: { text?: string } | undefined;
+    let modelUsed: AlignerModel = options.model;
+    let lastError: unknown;
+
+    for (let i = 0; i < modelChain.length; i++) {
+      throwIfAborted(signal);
+      const candidateModel = modelChain[i];
+      const isLastModel = i === modelChain.length - 1;
+      try {
+        response = await withRateLimitRetry(
+          () =>
+            ai.models.generateContent({
+              model: candidateModel,
+              contents: contents as never,
+              config: {
+                abortSignal: signal,
+                thinkingConfig: {
+                  thinkingLevel: mapThinkingLevel(options.thinkingLevel),
+                },
+                maxOutputTokens: 16384,
+                responseMimeType: 'application/json',
+                responseSchema: ALIGNMENT_RESPONSE_SCHEMA,
+              },
+            }),
+          {
+            maxAttempts: isLastModel ? 4 : 3,
+            baseDelayMs:
+              options.retryBaseDelayMs ?? (isLastModel ? 5000 : 3000),
+            signal,
+            onRetry: options.onRetry,
+            onRetryResume: options.onRetryResume,
+          }
+        );
+        throwIfAborted(signal);
+        modelUsed = candidateModel;
+        break;
+      } catch (err) {
+        if (signal?.aborted) {
+          throw err;
+        }
+        lastError = err;
+        const status = extractErrorStatus(err);
+        const canFallback =
+          !isLastModel &&
+          (status === 503 ||
+            status === 429 ||
+            status === 404 ||
+            status === 502 ||
+            status === 504 ||
+            isRetryableError(err));
+        if (!canFallback) {
+          throw err;
+        }
+        const nextModel = modelChain[i + 1];
+        const reason =
+          status === 503
+            ? '503 high demand'
+            : status === 429
+              ? '429 rate/quota limit'
+              : status
+                ? `HTTP ${status}`
+                : 'transient error';
+        options.onModelFallback?.(candidateModel, nextModel, reason);
+      }
+    }
+
+    if (!response) {
+      throw lastError ?? new Error(`All alignment models failed.`);
+    }
+
+    options.onModelUsed?.(modelUsed);
 
     const rawText = response.text?.trim();
     if (!rawText) {
-      throw new Error(`Model ${options.model} returned an empty alignment response.`);
+      throw new Error(`Model ${modelUsed} returned an empty alignment response.`);
     }
 
     const parsedJson = AlignmentOutputZod.parse(JSON.parse(rawText));

@@ -163,5 +163,13 @@ describe('ASR disk caching and rate-limit retry', () => {
 
     const badReq = Object.assign(new Error('Invalid argument'), { status: 400 });
     expect(isRetryableError(badReq)).toBe(false);
+
+    const json503 = new Error(
+      '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
+    );
+    expect(isRetryableError(json503)).toBe(true);
+    expect(formatErrorMessage(json503)).toBe(
+      'Gemini server busy (503 UNAVAILABLE): This model is currently experiencing high demand.'
+    );
   });
 });

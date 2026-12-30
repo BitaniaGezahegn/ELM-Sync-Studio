@@ -139,19 +139,47 @@ export function extractErrorCode(error: unknown): string | undefined {
   return undefined;
 }
 
+function unwrapApiJsonMessage(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) return raw;
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      error?: { code?: number; message?: string; status?: string };
+    };
+    const err = parsed?.error;
+    if (!err || typeof err !== 'object') return raw;
+    const code = typeof err.code === 'number' ? err.code : undefined;
+    const status = typeof err.status === 'string' ? err.status : '';
+    const msg = typeof err.message === 'string' ? err.message.trim() : '';
+    if (code === 503 || status === 'UNAVAILABLE') {
+      return `Gemini server busy (503 UNAVAILABLE): ${msg || 'Temporary high demand. Try again or use fallback.'}`;
+    }
+    if (code === 429 || status === 'RESOURCE_EXHAUSTED') {
+      return `Gemini rate/quota limit (429): ${msg || 'Quota exceeded. Please wait and retry.'}`;
+    }
+    if (msg) {
+      return code ? `Gemini error (${code}${status ? ` ${status}` : ''}): ${msg}` : msg;
+    }
+  } catch {
+    // Not valid JSON; keep raw message
+  }
+  return raw;
+}
+
 export function formatErrorMessage(error: unknown): string {
   if (!(error instanceof Error)) {
-    return String(error);
+    return unwrapApiJsonMessage(String(error));
   }
   const chain = getErrorChain(error);
-  const primary = error.message || error.name || 'Unknown error';
+  const primary = unwrapApiJsonMessage(error.message || error.name || 'Unknown error');
   const causeParts: string[] = [];
 
   for (let i = 1; i < chain.length; i++) {
     const item = chain[i] as Record<string, unknown>;
     const code = typeof item.code === 'string' && item.code.trim() ? item.code.trim() : '';
-    const msg =
+    const rawMsg =
       typeof item.message === 'string' && item.message.trim() ? item.message.trim() : '';
+    const msg = rawMsg ? unwrapApiJsonMessage(rawMsg) : '';
     const detail = [code, msg && msg !== primary ? msg : ''].filter(Boolean).join(': ');
     if (detail && !causeParts.includes(detail)) {
       causeParts.push(detail);

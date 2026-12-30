@@ -143,6 +143,13 @@ export async function extractLyricsFromImagesApi(
   return res.json();
 }
 
+export async function retryAllErrorHymns(): Promise<HymnItem[]> {
+  const res = await fetch('/api/hymns/retry-errors', { method: 'POST' });
+  if (!res.ok) throw new Error('Failed to retry errored hymns');
+  const data = (await res.json()) as { retried: HymnItem[] };
+  return data.retried;
+}
+
 export async function bulkSetReleased(
   ids: string[],
   released: boolean
