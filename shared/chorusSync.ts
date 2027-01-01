@@ -572,3 +572,102 @@ export function syncChorusBlockToAllRepeats(
     blocksUpdated: matchingBlocks.length,
   };
 }
+
+export function findInsertAfterIdxForTimestamp(
+  lines: SyncedLine[],
+  anchorMs: number
+): number {
+  let insertAfter = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].startMs <= anchorMs) {
+      insertAfter = i;
+    } else {
+      break;
+    }
+  }
+  return insertAfter;
+}
+
+export function insertChorusBlockAt(
+  lines: SyncedLine[],
+  params: {
+    anchorMs: number;
+    template?: ChorusTemplateLine[];
+    insertAfterIdx?: number;
+    maxDurationMs?: number;
+  }
+): { lines: SyncedLine[]; insertedStartIdx: number; insertedCount: number } {
+  const sourceTemplate =
+    params.template && params.template.length > 0
+      ? params.template
+      : extractChorusBlockTemplate(lines);
+  const cleanedTemplate = sourceTemplate
+    .map((item) => ({
+      ...item,
+      text: item.text.replace(/\s+/g, ' ').trim(),
+      offsetMs: Math.max(0, Math.round(item.offsetMs)),
+    }))
+    .filter((item) => item.text.length > 0);
+
+  if (cleanedTemplate.length === 0) {
+    return { lines, insertedStartIdx: 0, insertedCount: 0 };
+  }
+
+  const safeAnchorMs = clampMs(params.anchorMs, params.maxDurationMs);
+  const baseOffset = cleanedTemplate[0].offsetMs;
+  const insertAfter =
+    params.insertAfterIdx !== undefined
+      ? Math.max(-1, Math.min(lines.length - 1, params.insertAfterIdx))
+      : findInsertAfterIdxForTimestamp(lines, safeAnchorMs);
+
+  const insertedLines: SyncedLine[] = cleanedTemplate.map((tpl, k) => ({
+    id: `line-${Date.now()}-${k}-${Math.random().toString(36).slice(2, 6)}`,
+    startMs: clampMs(
+      safeAnchorMs + Math.max(0, tpl.offsetMs - baseOffset),
+      params.maxDurationMs
+    ),
+    text: tpl.text,
+    confidence: tpl.confidence ?? 'medium',
+    isChorus: true,
+    note: k === 0 ? 'inserted chorus block' : undefined,
+    spellingRestored: false,
+  }));
+
+  const insertPos = insertAfter + 1;
+  const nextLines = [
+    ...lines.slice(0, insertPos),
+    ...insertedLines,
+    ...lines.slice(insertPos),
+  ];
+
+  return {
+    lines: nextLines,
+    insertedStartIdx: insertPos,
+    insertedCount: insertedLines.length,
+  };
+}
+
+export function removeChorusBlockAt(
+  lines: SyncedLine[],
+  blockRange: ChorusBlockRange
+): { lines: SyncedLine[]; removedCount: number; nextSelectedIdx: number } {
+  const start = Math.max(0, blockRange.startIdx);
+  const end = Math.min(lines.length - 1, blockRange.endIdx);
+  if (start > end) {
+    return { lines, removedCount: 0, nextSelectedIdx: 0 };
+  }
+  const removedCount = end - start + 1;
+  const nextLines = [
+    ...lines.slice(0, start),
+    ...lines.slice(end + 1),
+  ];
+  const nextSelectedIdx = Math.max(
+    0,
+    Math.min(start, nextLines.length - 1)
+  );
+  return {
+    lines: nextLines,
+    removedCount,
+    nextSelectedIdx,
+  };
+}

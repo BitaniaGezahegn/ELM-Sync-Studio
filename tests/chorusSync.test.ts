@@ -7,6 +7,8 @@ import {
   applyChorusTextEdit,
   extractChorusBlockTemplate,
   getContiguousChorusBlocks,
+  insertChorusBlockAt,
+  removeChorusBlockAt,
   syncChorusBlockToAllRepeats,
 } from '../shared/chorusSync.js';
 import type { SyncedLine } from '../shared/types.js';
@@ -163,5 +165,32 @@ describe('Chorus edit synchronization across occurrences', () => {
 
     const tpl = extractChorusBlockTemplate(doubledOpening, blocks[0]);
     expect(tpl).toHaveLength(2);
+  });
+
+  it('inserts and removes whole chorus blocks cleanly between verse lines', () => {
+    const withInsert = insertChorusBlockAt(sampleLines, {
+      anchorMs: 25000,
+    });
+    expect(withInsert.insertedCount).toBe(2);
+    expect(withInsert.insertedStartIdx).toBe(3);
+    expect(withInsert.lines).toHaveLength(7);
+    expect(withInsert.lines[3]).toMatchObject({
+      startMs: 25000,
+      text: 'ድንግል በድንግልና ጸንሳ',
+      isChorus: true,
+    });
+    expect(withInsert.lines[4]).toMatchObject({
+      startMs: 28000,
+      text: 'በድንግልና ትወልዳለች',
+      isChorus: true,
+    });
+
+    const blocksAfterInsert = getContiguousChorusBlocks(withInsert.lines);
+    expect(blocksAfterInsert).toHaveLength(3);
+
+    const removedMiddle = removeChorusBlockAt(withInsert.lines, blocksAfterInsert[1]);
+    expect(removedMiddle.removedCount).toBe(2);
+    expect(removedMiddle.lines).toHaveLength(5);
+    expect(getContiguousChorusBlocks(removedMiddle.lines)).toHaveLength(2);
   });
 });

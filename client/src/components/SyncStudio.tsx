@@ -9,6 +9,7 @@ import {
   FileEdit,
   Filter,
   History,
+  ListPlus,
   Loader2,
   MessageSquarePlus,
   Pencil,
@@ -28,9 +29,13 @@ import {
   applyChorusDeleteLine,
   applyChorusSplitEdit,
   applyChorusTextEdit,
+  extractChorusBlockTemplate,
   findMatchingChorusLineIndices,
   getContiguousChorusBlocks,
+  insertChorusBlockAt,
+  removeChorusBlockAt,
   syncChorusBlockToAllRepeats,
+  type ChorusBlockRange,
 } from '../../../shared/chorusSync.js';
 import {
   computeEffectiveTimestampMs,
@@ -428,12 +433,91 @@ export function SyncStudio({
   );
 
   const chorusBlockStartMap = useMemo(() => {
-    const m = new Map<number, { blockIdx: number; len: number }>();
+    const m = new Map<
+      number,
+      { blockIdx: number; len: number; range: ChorusBlockRange }
+    >();
     chorusBlocks.forEach((b, blockIdx) => {
-      m.set(b.startIdx, { blockIdx, len: b.endIdx - b.startIdx + 1 });
+      m.set(b.startIdx, { blockIdx, len: b.endIdx - b.startIdx + 1, range: b });
     });
     return m;
   }, [chorusBlocks]);
+
+  const canonicalChorusTemplate = useMemo(() => {
+    if (chorusBlocks.length === 0) return [];
+    const shortestBlock = chorusBlocks.reduce((best, b) =>
+      b.endIdx - b.startIdx < best.endIdx - best.startIdx ? b : best
+    );
+    return extractChorusBlockTemplate(hymn.lines, shortestBlock);
+  }, [chorusBlocks, hymn.lines]);
+
+  const handleInsertChorusAfterLine = (afterIdx: number) => {
+    if (canonicalChorusTemplate.length === 0) return;
+    const prevLine = hymn.lines[afterIdx];
+    const nextLine = hymn.lines[afterIdx + 1];
+    const playheadBaseMs = invertEffectiveTimestampMs(currentTimeMs, {
+      globalOffsetMs: hymn.globalOffsetMs,
+      driftMs: hymn.driftMs,
+      durationMs: timingDurationMs,
+    });
+    // Use current audio playhead if it naturally falls between prevLine and nextLine;
+    // otherwise calculate a clean anchor right after prevLine
+    const afterPrev = prevLine ? prevLine.startMs + 2500 : 0;
+    const fitsPlayhead =
+      playheadBaseMs > (prevLine?.startMs ?? -1) &&
+      (!nextLine || playheadBaseMs < nextLine.startMs);
+    const anchorMs = fitsPlayhead
+      ? playheadBaseMs
+      : nextLine && nextLine.startMs > (prevLine?.startMs ?? 0) + 1200
+        ? Math.min(afterPrev, Math.round(((prevLine?.startMs ?? 0) + nextLine.startMs) / 2))
+        : afterPrev;
+
+    const res = insertChorusBlockAt(hymn.lines, {
+      template: canonicalChorusTemplate,
+      insertAfterIdx: afterIdx,
+      anchorMs,
+      maxDurationMs: durationMs || undefined,
+    });
+    if (res.insertedCount === 0) return;
+    commitLines(res.lines);
+    setSelectedIdx(res.insertedStartIdx);
+    onNotify?.(`Inserted ${res.insertedCount}-line chorus block`);
+  };
+
+  const handleInsertChorusAtPlayhead = () => {
+    if (canonicalChorusTemplate.length === 0) return;
+    const playheadBaseMs = invertEffectiveTimestampMs(currentTimeMs, {
+      globalOffsetMs: hymn.globalOffsetMs,
+      driftMs: hymn.driftMs,
+      durationMs: timingDurationMs,
+    });
+    const res = insertChorusBlockAt(hymn.lines, {
+      template: canonicalChorusTemplate,
+      anchorMs: playheadBaseMs,
+      maxDurationMs: durationMs || undefined,
+    });
+    if (res.insertedCount === 0) return;
+    commitLines(res.lines);
+    setSelectedIdx(res.insertedStartIdx);
+    onNotify?.(
+      `Inserted ${res.insertedCount}-line chorus block at ${formatTimestampMs(currentTimeMs)}`
+    );
+  };
+
+  const handleRemoveChorusBlock = (blockRange: ChorusBlockRange, blockIdx: number) => {
+    const len = blockRange.endIdx - blockRange.startIdx + 1;
+    if (
+      !window.confirm(
+        `Remove Chorus block #${blockIdx + 1} (${len} line${len === 1 ? '' : 's'})?`
+      )
+    ) {
+      return;
+    }
+    const res = removeChorusBlockAt(hymn.lines, blockRange);
+    commitLines(res.lines);
+    setSelectedIdx(res.nextSelectedIdx);
+    onNotify?.(`Removed Chorus block #${blockIdx + 1} (${res.removedCount} lines)`);
+  };
 
   const selectedChorusBlockIdx = useMemo(
     () =>
@@ -819,28 +903,39 @@ export function SyncStudio({
           </button>
 
           {chorusBlocks.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                const defaultIdx =
-                  selectedChorusBlockIdx >= 0
-                    ? selectedChorusBlockIdx
-                    : chorusBlocks.reduce((bestIdx, b, idx) => {
-                        const bestLen =
-                          chorusBlocks[bestIdx].endIdx -
-                          chorusBlocks[bestIdx].startIdx;
-                        const currLen = b.endIdx - b.startIdx;
-                        return currLen < bestLen ? idx : bestIdx;
-                      }, 0);
-                setChorusChunkInitialIdx(defaultIdx);
-                setChorusChunkOpen(true);
-              }}
-              title="Edit the chorus as a single chunk (add, delete, or adjust line time gaps across every repeat)"
-              className="shrink-0 px-2.5 py-1.5 rounded-md border border-indigo-600/80 bg-indigo-950/70 hover:bg-indigo-900/70 text-indigo-100 inline-flex items-center gap-1.5"
-            >
-              <Repeat className="w-3.5 h-3.5 text-indigo-300" />
-              Edit Chorus Chunk ({chorusBlocks.length}x)
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const defaultIdx =
+                    selectedChorusBlockIdx >= 0
+                      ? selectedChorusBlockIdx
+                      : chorusBlocks.reduce((bestIdx, b, idx) => {
+                          const bestLen =
+                            chorusBlocks[bestIdx].endIdx -
+                            chorusBlocks[bestIdx].startIdx;
+                          const currLen = b.endIdx - b.startIdx;
+                          return currLen < bestLen ? idx : bestIdx;
+                        }, 0);
+                  setChorusChunkInitialIdx(defaultIdx);
+                  setChorusChunkOpen(true);
+                }}
+                title="Edit the chorus as a single chunk (add, delete, or adjust line time gaps across every repeat)"
+                className="shrink-0 px-2.5 py-1.5 rounded-md border border-indigo-600/80 bg-indigo-950/70 hover:bg-indigo-900/70 text-indigo-100 inline-flex items-center gap-1.5"
+              >
+                <Repeat className="w-3.5 h-3.5 text-indigo-300" />
+                Edit Chorus Chunk ({chorusBlocks.length}x)
+              </button>
+              <button
+                type="button"
+                onClick={handleInsertChorusAtPlayhead}
+                title={`Insert full ${canonicalChorusTemplate.length}-line chorus block chronologically at current playhead (${formatTimestampMs(currentTimeMs)})`}
+                className="shrink-0 px-2.5 py-1.5 rounded-md border border-emerald-700/70 bg-emerald-950/50 hover:bg-emerald-900/70 text-emerald-200 inline-flex items-center gap-1.5"
+              >
+                <ListPlus className="w-3.5 h-3.5 text-emerald-300" />
+                + Chorus @ Playhead
+              </button>
+            </>
           )}
 
           {selectedChorusBlockRepeats > 0 && (
@@ -1288,19 +1383,35 @@ export function SyncStudio({
                           const blockInfo = chorusBlockStartMap.get(idx);
                           if (!blockInfo) return null;
                           return (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setChorusChunkInitialIdx(blockInfo.blockIdx);
-                                setChorusChunkOpen(true);
-                              }}
-                              title="Edit this chorus block as a chunk (add/delete/time lines across all repeats)"
-                              className="text-[10px] px-1.5 py-0.5 rounded border border-indigo-700/70 bg-indigo-950/50 hover:bg-indigo-900/70 text-indigo-200 inline-flex items-center gap-1"
-                            >
-                              <Repeat className="w-2.5 h-2.5" />
-                              Chunk ({blockInfo.len}L)
-                            </button>
+                            <span className="inline-flex items-center rounded border border-indigo-700/70 bg-indigo-950/50 overflow-hidden">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setChorusChunkInitialIdx(blockInfo.blockIdx);
+                                  setChorusChunkOpen(true);
+                                }}
+                                title="Edit this chorus block as a chunk (add/delete/time lines across all repeats)"
+                                className="text-[10px] px-1.5 py-0.5 hover:bg-indigo-900/70 text-indigo-200 inline-flex items-center gap-1"
+                              >
+                                <Repeat className="w-2.5 h-2.5" />
+                                Chunk #{blockInfo.blockIdx + 1} ({blockInfo.len}L)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveChorusBlock(
+                                    blockInfo.range,
+                                    blockInfo.blockIdx
+                                  );
+                                }}
+                                title={`Remove Chorus block #${blockInfo.blockIdx + 1} (${blockInfo.len} lines)`}
+                                className="text-[10px] px-1.5 py-0.5 border-l border-indigo-700/60 text-indigo-300 hover:text-rose-200 hover:bg-rose-950/80"
+                              >
+                                ×
+                              </button>
+                            </span>
                           );
                         })()}
                         {line.spellingRestored && (
@@ -1361,6 +1472,19 @@ export function SyncStudio({
                       >
                         <Clock className="w-3.5 h-3.5" />
                       </button>
+                      {canonicalChorusTemplate.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleInsertChorusAfterLine(idx);
+                          }}
+                          title="Insert full chorus block right after this line"
+                          className="p-1.5 sm:p-1 rounded hover:bg-indigo-950 text-indigo-300"
+                        >
+                          <ListPlus className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {

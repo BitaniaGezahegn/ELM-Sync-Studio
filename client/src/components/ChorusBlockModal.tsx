@@ -12,6 +12,8 @@ import {
   applyChorusChunkTemplate,
   extractChorusBlockTemplate,
   getContiguousChorusBlocks,
+  insertChorusBlockAt,
+  removeChorusBlockAt,
   type ChorusTemplateLine,
 } from '../../../shared/chorusSync.js';
 import {
@@ -55,7 +57,11 @@ export function ChorusBlockModal({
   onApply,
   onClose,
 }: ChorusBlockModalProps) {
-  const chorusBlocks = useMemo(() => getContiguousChorusBlocks(lines), [lines]);
+  const [localLines, setLocalLines] = useState<SyncedLine[]>(lines);
+  const chorusBlocks = useMemo(
+    () => getContiguousChorusBlocks(localLines),
+    [localLines]
+  );
   const [previewBlockIdx, setPreviewBlockIdx] = useState(initialBlockIdx);
   const [template, setTemplate] = useState<ChorusTemplateLine[]>([]);
   const [anchorOverrides, setAnchorOverrides] = useState<Record<number, number>>({});
@@ -63,12 +69,14 @@ export function ChorusBlockModal({
 
   useEffect(() => {
     if (!open) return;
-    const safeIdx = Math.max(0, Math.min(chorusBlocks.length - 1, initialBlockIdx));
+    setLocalLines(lines);
+    const initialBlocks = getContiguousChorusBlocks(lines);
+    const safeIdx = Math.max(0, Math.min(initialBlocks.length - 1, initialBlockIdx));
     setPreviewBlockIdx(safeIdx);
-    setTemplate(extractChorusBlockTemplate(lines, chorusBlocks[safeIdx]));
+    setTemplate(extractChorusBlockTemplate(lines, initialBlocks[safeIdx]));
     setAnchorOverrides({});
     setApplyRelativeTiming(true);
-  }, [open, initialBlockIdx, lines, chorusBlocks]);
+  }, [open, initialBlockIdx, lines]);
 
   useEffect(() => {
     if (!open) return;
@@ -96,7 +104,7 @@ export function ChorusBlockModal({
   const safePreviewIdx = Math.max(0, Math.min(chorusBlocks.length - 1, previewBlockIdx));
   const previewBlock = chorusBlocks[safePreviewIdx];
   const basePreviewAnchorMs = previewBlock
-    ? lines[previewBlock.startIdx]?.startMs ?? 0
+    ? localLines[previewBlock.startIdx]?.startMs ?? 0
     : 0;
   const previewAnchorMs = anchorOverrides[safePreviewIdx] ?? basePreviewAnchorMs;
 
@@ -111,10 +119,48 @@ export function ChorusBlockModal({
     const block = chorusBlocks[blockIdx];
     if (!block) return;
     setPreviewBlockIdx(blockIdx);
-    const extracted = extractChorusBlockTemplate(lines, block);
+    const extracted = extractChorusBlockTemplate(localLines, block);
     if (extracted.length > 0) {
       setTemplate(extracted);
     }
+  };
+
+  const handleInsertBlockAtPlayhead = () => {
+    const nonEmpty = template.filter((t) => t.text.trim().length > 0);
+    if (nonEmpty.length === 0) return;
+    const playheadBaseMs = invertEffectiveTimestampMs(currentTimeMs, {
+      globalOffsetMs,
+      driftMs,
+      durationMs,
+    });
+    const res = insertChorusBlockAt(localLines, {
+      anchorMs: playheadBaseMs,
+      template: nonEmpty,
+      maxDurationMs: durationMs || undefined,
+    });
+    if (res.insertedCount === 0) return;
+    const nextBlocks = getContiguousChorusBlocks(res.lines);
+    const newBlockIdx = nextBlocks.findIndex(
+      (b) => b.startIdx === res.insertedStartIdx
+    );
+    setLocalLines(res.lines);
+    setAnchorOverrides({});
+    if (newBlockIdx >= 0) {
+      setPreviewBlockIdx(newBlockIdx);
+    }
+  };
+
+  const handleRemoveBlockOccurrence = (blockIdx: number) => {
+    if (chorusBlocks.length <= 1) return;
+    const targetBlock = chorusBlocks[blockIdx];
+    if (!targetBlock) return;
+    const res = removeChorusBlockAt(localLines, targetBlock);
+    setLocalLines(res.lines);
+    setAnchorOverrides({});
+    const nextBlocks = getContiguousChorusBlocks(res.lines);
+    setPreviewBlockIdx((prev) =>
+      Math.max(0, Math.min(nextBlocks.length - 1, prev > blockIdx ? prev - 1 : prev))
+    );
   };
 
   const handleAdjustLineOffset = (idx: number, nextOffsetMs: number) => {
@@ -207,7 +253,7 @@ export function ChorusBlockModal({
   const handleApply = () => {
     const nonEmpty = template.filter((t) => t.text.trim().length > 0);
     if (nonEmpty.length === 0) return;
-    const { lines: nextLines, blocksUpdated } = applyChorusChunkTemplate(lines, {
+    const { lines: nextLines, blocksUpdated } = applyChorusChunkTemplate(localLines, {
       template: nonEmpty,
       targetBlocks: chorusBlocks,
       applyRelativeTiming,
@@ -249,7 +295,7 @@ export function ChorusBlockModal({
             currentTimeMs={currentTimeMs}
             durationMs={durationMs}
             playbackRate={playbackRate}
-            lines={lines}
+            lines={localLines}
             globalOffsetMs={globalOffsetMs}
             driftMs={driftMs}
             onTogglePlay={onTogglePlay}
@@ -269,34 +315,57 @@ export function ChorusBlockModal({
               <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-slate-400">
-                    Audition &amp; preview repeat:
+                    Occurrences (click to jump / × to remove block):
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {chorusBlocks.map((b, i) => {
                       const anchor =
-                        anchorOverrides[i] ?? lines[b.startIdx]?.startMs ?? 0;
+                        anchorOverrides[i] ?? localLines[b.startIdx]?.startMs ?? 0;
                       const len = b.endIdx - b.startIdx + 1;
                       const active = i === safePreviewIdx;
                       return (
-                        <button
+                        <div
                           key={`${b.startIdx}-${i}`}
-                          type="button"
-                          onClick={() => {
-                            setPreviewBlockIdx(i);
-                            onSeekMs(formatEffective(anchor));
-                          }}
-                          title={`Jump audio to Chorus #${i + 1} (${len} lines)`}
-                          className={`px-2 py-1 rounded border font-mono text-[11px] transition ${
+                          className={`inline-flex items-center rounded border font-mono text-[11px] transition overflow-hidden ${
                             active
                               ? 'bg-indigo-600/30 border-indigo-500 text-indigo-100'
-                              : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                              : 'bg-slate-900 border-slate-700 text-slate-300'
                           }`}
                         >
-                          #{i + 1} @ {formatTimestampMs(formatEffective(anchor))}
-                          {len !== template.length ? ` (${len}L)` : ''}
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPreviewBlockIdx(i);
+                              onSeekMs(formatEffective(anchor));
+                            }}
+                            title={`Jump audio to Chorus #${i + 1} (${len} lines)`}
+                            className="px-2 py-1 hover:bg-slate-800/60"
+                          >
+                            #{i + 1} @ {formatTimestampMs(formatEffective(anchor))}
+                            {len !== template.length ? ` (${len}L)` : ''}
+                          </button>
+                          {chorusBlocks.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveBlockOccurrence(i)}
+                              title={`Remove Chorus block #${i + 1}`}
+                              className="px-1.5 py-1 border-l border-slate-700/70 text-slate-400 hover:text-rose-300 hover:bg-rose-950/60"
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
                       );
                     })}
+                    <button
+                      type="button"
+                      onClick={handleInsertBlockAtPlayhead}
+                      title="Insert another Chorus occurrence at the current audio playhead timestamp"
+                      className="px-2 py-1 rounded border border-emerald-700/70 bg-emerald-950/50 hover:bg-emerald-900/70 text-emerald-200 text-[11px] inline-flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" />
+                      Insert Block @ {formatTimestampMs(currentTimeMs)}
+                    </button>
                   </div>
                 </div>
 
