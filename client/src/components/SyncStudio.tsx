@@ -822,9 +822,17 @@ export function SyncStudio({
             <button
               type="button"
               onClick={() => {
-                setChorusChunkInitialIdx(
-                  selectedChorusBlockIdx >= 0 ? selectedChorusBlockIdx : 0
-                );
+                const defaultIdx =
+                  selectedChorusBlockIdx >= 0
+                    ? selectedChorusBlockIdx
+                    : chorusBlocks.reduce((bestIdx, b, idx) => {
+                        const bestLen =
+                          chorusBlocks[bestIdx].endIdx -
+                          chorusBlocks[bestIdx].startIdx;
+                        const currLen = b.endIdx - b.startIdx;
+                        return currLen < bestLen ? idx : bestIdx;
+                      }, 0);
+                setChorusChunkInitialIdx(defaultIdx);
                 setChorusChunkOpen(true);
               }}
               title="Edit the chorus as a single chunk (add, delete, or adjust line time gaps across every repeat)"
@@ -1671,9 +1679,11 @@ export function SyncStudio({
         driftMs={hymn.driftMs}
         durationMs={timingDurationMs}
         currentTimeMs={currentTimeMs}
+        playbackRate={playbackRate}
         isPlaying={isPlaying}
         onTogglePlay={togglePlay}
         onSeekMs={seekMs}
+        onChangeRate={changeRate}
         onApply={(nextLines, blocksUpdated) => {
           commitLines(nextLines);
           onNotify?.(

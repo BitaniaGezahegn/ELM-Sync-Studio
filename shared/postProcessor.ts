@@ -1,4 +1,7 @@
-import { isChorusBlockPlaceholder } from './chorusSync.js';
+import {
+  detectChorusRunCycleLength,
+  isChorusBlockPlaceholder,
+} from './chorusSync.js';
 import { normalizeAmharicForMatch, tokenSimilarity } from './homophones.js';
 import type { LineConfidence, ParsedLyrics, SyncedLine } from './types.js';
 
@@ -94,14 +97,14 @@ function expandChorusBlockPlaceholders(
   );
   if (!hasPlaceholders) return rawLines;
 
-  // Extract relative timing template from the first concrete chorus block emitted
-  const template: Array<{ text: string; offsetMs: number }> = [];
+  // Extract relative timing template from the first single pass of a concrete chorus block
+  const rawTemplate: Array<{ text: string; offsetMs: number }> = [];
   let blockStartMs = -1;
   let collecting = false;
   for (const item of rawLines) {
     const cleaned = item.text.replace(/\s+/g, ' ').trim();
     if (!cleaned || isChorusBlockPlaceholder(cleaned)) {
-      if (collecting && template.length > 0) break;
+      if (collecting && rawTemplate.length > 0) break;
       continue;
     }
     if (item.isChorus) {
@@ -109,14 +112,28 @@ function expandChorusBlockPlaceholders(
         collecting = true;
         blockStartMs = Math.max(0, Math.round(item.startMs));
       }
-      template.push({
+      rawTemplate.push({
         text: cleaned,
         offsetMs: Math.max(0, Math.round(item.startMs) - blockStartMs),
       });
-    } else if (collecting && template.length > 0) {
+    } else if (collecting && rawTemplate.length > 0) {
       break;
     }
   }
+
+  // Guard against a doubled opening chorus (e.g. sung twice back-to-back):
+  // take only the first single cycle so [[CHORUS_BLOCK]] anchors don't expand 2x!
+  const sheetHint = parsedLyrics.chorusStanza?.length
+    ? [parsedLyrics.chorusStanza.length]
+    : [];
+  const singleCycleLen =
+    rawTemplate.length >= 2
+      ? detectChorusRunCycleLength(
+          rawTemplate.map((t) => t.text),
+          sheetHint
+        )
+      : rawTemplate.length;
+  const template = rawTemplate.slice(0, singleCycleLen);
 
   // Fallback to canonical chorus lines with default 2.8s cadence if no full block was emitted
   const fallbackFromSheet =

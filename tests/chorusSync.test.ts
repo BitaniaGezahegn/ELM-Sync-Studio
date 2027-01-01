@@ -142,4 +142,26 @@ describe('Chorus edit synchronization across occurrences', () => {
     expect(deleted.deletedCount).toBe(2);
     expect(deleted.lines).toHaveLength(5);
   });
+
+  it('splits a doubled back-to-back opening chorus into separate single chorus blocks', () => {
+    const doubledOpening: SyncedLine[] = [
+      { id: '1', startMs: 1000, text: 'ድንግል በድንግልና ፀንሳ', confidence: 'high', isChorus: true },
+      { id: '2', startMs: 4000, text: 'በድንግልና ትወልዳለች', confidence: 'high', isChorus: true },
+      { id: '3', startMs: 8000, text: 'ድንግል በድንግልና ፀንሳ', confidence: 'high', isChorus: true },
+      { id: '4', startMs: 11000, text: 'በድንግልና ትወልዳለች', confidence: 'high', isChorus: true },
+      { id: '5', startMs: 20000, text: 'ገና ሳይፀነስ ዘመኑ ሳይነጋ', confidence: 'high', isChorus: false },
+      { id: '6', startMs: 50000, text: 'ድንግል በድንግልና ፀንሳ', confidence: 'high', isChorus: true },
+      { id: '7', startMs: 53000, text: 'በድንግልና ትወልዳለች', confidence: 'high', isChorus: true },
+    ];
+
+    const blocks = getContiguousChorusBlocks(doubledOpening);
+    expect(blocks).toEqual([
+      { startIdx: 0, endIdx: 1 },
+      { startIdx: 2, endIdx: 3 },
+      { startIdx: 5, endIdx: 6 },
+    ]);
+
+    const tpl = extractChorusBlockTemplate(doubledOpening, blocks[0]);
+    expect(tpl).toHaveLength(2);
+  });
 });

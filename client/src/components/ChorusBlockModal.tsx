@@ -2,8 +2,6 @@ import {
   ArrowDown,
   ArrowUp,
   Clock,
-  Pause,
-  Play,
   Plus,
   Repeat,
   Trash2,
@@ -22,6 +20,7 @@ import {
   invertEffectiveTimestampMs,
 } from '../../../shared/lrcFormatter.js';
 import type { SyncedLine } from '../../../shared/types.js';
+import { AudioTimelineControls } from './AudioBar.js';
 
 interface ChorusBlockModalProps {
   open: boolean;
@@ -31,9 +30,11 @@ interface ChorusBlockModalProps {
   driftMs?: number;
   durationMs: number;
   currentTimeMs: number;
+  playbackRate: number;
   isPlaying: boolean;
   onTogglePlay: () => void;
   onSeekMs: (ms: number) => void;
+  onChangeRate: (rate: number) => void;
   onApply: (nextLines: SyncedLine[], blocksUpdated: number) => void;
   onClose: () => void;
 }
@@ -46,9 +47,11 @@ export function ChorusBlockModal({
   driftMs,
   durationMs,
   currentTimeMs,
+  playbackRate,
   isPlaying,
   onTogglePlay,
   onSeekMs,
+  onChangeRate,
   onApply,
   onClose,
 }: ChorusBlockModalProps) {
@@ -66,6 +69,27 @@ export function ChorusBlockModal({
     setAnchorOverrides({});
     setApplyRelativeTiming(true);
   }, [open, initialBlockIdx, lines, chorusBlocks]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== ' ') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      e.preventDefault();
+      onTogglePlay();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onTogglePlay]);
 
   if (!open) return null;
 
@@ -208,23 +232,30 @@ export function ChorusBlockModal({
               Edit, add, delete, or tune relative line gaps once — changes translate cleanly across every chorus block.
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onTogglePlay}
-              className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-medium text-xs inline-flex items-center gap-1"
-            >
-              {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              {isPlaying ? 'Pause' : 'Play'}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded text-slate-400 hover:text-slate-200 hover:bg-slate-800 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Sticky Audio Play/Pause Scrub Timeline */}
+        <div className="px-4 sm:px-5 py-2.5 border-b border-slate-800 bg-slate-900/95">
+          <AudioTimelineControls
+            compact
+            isPlaying={isPlaying}
+            currentTimeMs={currentTimeMs}
+            durationMs={durationMs}
+            playbackRate={playbackRate}
+            lines={lines}
+            globalOffsetMs={globalOffsetMs}
+            driftMs={driftMs}
+            onTogglePlay={onTogglePlay}
+            onSeekMs={onSeekMs}
+            onChangeRate={onChangeRate}
+          />
         </div>
 
         <div className="p-4 sm:p-5 space-y-3 overflow-y-auto flex-1">
@@ -323,10 +354,22 @@ export function ChorusBlockModal({
               <div className="space-y-2">
                 {template.map((item, idx) => {
                   const previewLineMs = previewAnchorMs + item.offsetMs;
+                  const effectiveLineMs = formatEffective(previewLineMs);
+                  const nextEffectiveLineMs =
+                    idx + 1 < template.length
+                      ? formatEffective(previewAnchorMs + template[idx + 1].offsetMs)
+                      : effectiveLineMs + 15000;
+                  const isActivePreviewLine =
+                    currentTimeMs + 80 >= effectiveLineMs &&
+                    currentTimeMs + 80 < nextEffectiveLineMs;
                   return (
                     <div
                       key={item.id}
-                      className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 flex flex-wrap items-center gap-2"
+                      className={`rounded-lg border p-2.5 flex flex-wrap items-center gap-2 transition ${
+                        isActivePreviewLine
+                          ? 'bg-amber-500/15 border-amber-500/70'
+                          : 'border-slate-800 bg-slate-950/60'
+                      }`}
                     >
                       <span className="text-[11px] font-mono text-slate-500 w-5 text-center shrink-0">
                         {idx + 1}

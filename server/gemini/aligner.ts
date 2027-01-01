@@ -270,10 +270,10 @@ ${sourceSection}
 STRICT ALIGNMENT & PACING RULES:
 1. FULL COVERAGE & SMART CHORUS REPEAT ANCHORS:
    - Align the ENTIRE audio recording from start to finish (do not stop early before ${durationSec}s).
-   - FIRST CHORUS OCCURRENCE: On the first time [CHORUS_STANZA] is sung, align EVERY sub-line individually with accurate startSec and isChorus=true. This sets the canonical line splits and relative time-gaps between chorus lines.
-   - SUBSEQUENT CHORUS REPEATS: Whenever the exact same [CHORUS_STANZA] is sung again later (for each [CHORUS_REPEAT_MARKER], doubled opening chorus, or closing chorus reprise), you ONLY need to find when its FIRST word begins and emit ONE anchor object:
+   - FIRST CHORUS OCCURRENCE (SINGLE PASS): The FIRST time [CHORUS_STANZA] is sung, align ONE complete single pass line-by-line with accurate startSec and isChorus=true. This sets the canonical line splits and relative time-gaps between chorus lines.
+   - SUBSEQUENT CHORUS REPEATS (INCLUDING DOUBLE OPENING): If the opening chorus is immediately sung a second time back-to-back, OR whenever [CHORUS_STANZA] is sung again later (for each [CHORUS_REPEAT_MARKER] or closing chorus reprise), you ONLY need to find when that repeat's FIRST word begins and emit ONE anchor object:
      {"startSec": <exact start of that repeat's first word>, "text": "[[CHORUS_BLOCK]]", "confidence": "high", "isChorus": true}
-     Our engine automatically fills in the rest of the chorus lines from that anchor using the first chorus's relative time-gaps! (Only emit full manual lines for a repeat if the singer skips or adds words compared to the first chorus.)
+     Our engine automatically fills in the single chorus stanza from that anchor using the first chorus's relative time-gaps! (Do NOT put two back-to-back repeats into one double-length block; emit a [[CHORUS_BLOCK]] anchor for the 2nd pass too.)
    - Singers/choirs frequently repeat the final line of a stanza twice or add an unwritten closing chorus reprise — emit timestamps (or [[CHORUS_BLOCK]] anchors) for every sung occurrence heard.
 2. SPELLING LOCK & AD-LIBS:
    - Every line MUST use the EXACT canonical Amharic/Ge'ez Fidel spelling from the canonical lyrics above (never invent alternate homophone spellings like ሀ/ሐ/ኀ, ሰ/ሠ, አ/ዐ, ጸ/ፀ; use ASR strictly as phonetic timing evidence).

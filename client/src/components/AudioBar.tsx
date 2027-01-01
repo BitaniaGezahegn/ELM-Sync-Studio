@@ -2,9 +2,7 @@ import { Pause, Play, RotateCcw, RotateCw } from 'lucide-react';
 import { computeEffectiveTimestampMs, formatTimestampMs } from '../../../shared/lrcFormatter.js';
 import type { SyncedLine } from '../../../shared/types.js';
 
-interface AudioBarProps {
-  audioUrl: string;
-  audioRef: React.RefObject<HTMLAudioElement | null>;
+interface AudioTimelineControlsProps {
   isPlaying: boolean;
   currentTimeMs: number;
   durationMs: number;
@@ -15,14 +13,10 @@ interface AudioBarProps {
   onTogglePlay: () => void;
   onSeekMs: (ms: number) => void;
   onChangeRate: (rate: number) => void;
-  onTimeUpdate: (ms: number) => void;
-  onLoadedDuration: (ms: number) => void;
-  onPlayStateChange: (playing: boolean) => void;
+  compact?: boolean;
 }
 
-export function AudioBar({
-  audioUrl,
-  audioRef,
+export function AudioTimelineControls({
   isPlaying,
   currentTimeMs,
   durationMs,
@@ -33,10 +27,8 @@ export function AudioBar({
   onTogglePlay,
   onSeekMs,
   onChangeRate,
-  onTimeUpdate,
-  onLoadedDuration,
-  onPlayStateChange,
-}: AudioBarProps) {
+  compact = false,
+}: AudioTimelineControlsProps) {
   const safeDuration = Math.max(durationMs, 1);
   const progressPct = Math.min(100, Math.max(0, (currentTimeMs / safeDuration) * 100));
 
@@ -47,26 +39,8 @@ export function AudioBar({
   };
 
   return (
-    <div className="bg-slate-900/90 border-b border-slate-800 px-3 sm:px-5 py-2.5 sm:py-3 space-y-2">
-      <audio
-        ref={audioRef}
-        src={audioUrl}
-        preload="metadata"
-        onTimeUpdate={(e) =>
-          onTimeUpdate(Math.round(e.currentTarget.currentTime * 1000))
-        }
-        onLoadedMetadata={(e) => {
-          const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) {
-            onLoadedDuration(Math.round(d * 1000));
-          }
-        }}
-        onPlay={() => onPlayStateChange(true)}
-        onPause={() => onPlayStateChange(false)}
-        onEnded={() => onPlayStateChange(false)}
-      />
-
-      {/* Lightweight clickable / touch-scrubbable bar with lyric-timestamp tick marks */}
+    <div className={compact ? 'space-y-1.5' : 'space-y-2'}>
+      {/* Clickable / touch-scrubbable timeline bar with lyric-timestamp tick marks */}
       <div
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -83,7 +57,9 @@ export function AudioBar({
         aria-valuemax={safeDuration}
         aria-valuenow={currentTimeMs}
         tabIndex={0}
-        className="relative h-9 sm:h-7 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer overflow-hidden select-none touch-none"
+        className={`relative ${
+          compact ? 'h-7' : 'h-9 sm:h-7'
+        } rounded-lg bg-slate-950 border border-slate-800 cursor-pointer overflow-hidden select-none touch-none`}
       >
         <div
           className="absolute inset-y-0 left-0 bg-amber-500/20 border-r-2 border-amber-400 transition-[width] duration-75"
@@ -96,8 +72,9 @@ export function AudioBar({
             durationMs,
           });
           const leftPct = Math.min(100, Math.max(0, (posMs / safeDuration) * 100));
-          const color =
-            line.confidence === 'low'
+          const color = line.isChorus
+            ? 'bg-indigo-400/80'
+            : line.confidence === 'low'
               ? 'bg-rose-400/80'
               : line.confidence === 'medium'
                 ? 'bg-amber-400/70'
@@ -164,6 +141,77 @@ export function AudioBar({
           ))}
         </div>
       </div>
+    </div>
+  );
+}
+
+interface AudioBarProps {
+  audioUrl: string;
+  audioRef: React.RefObject<HTMLAudioElement | null>;
+  isPlaying: boolean;
+  currentTimeMs: number;
+  durationMs: number;
+  playbackRate: number;
+  lines: SyncedLine[];
+  globalOffsetMs: number;
+  driftMs?: number;
+  onTogglePlay: () => void;
+  onSeekMs: (ms: number) => void;
+  onChangeRate: (rate: number) => void;
+  onTimeUpdate: (ms: number) => void;
+  onLoadedDuration: (ms: number) => void;
+  onPlayStateChange: (playing: boolean) => void;
+}
+
+export function AudioBar({
+  audioUrl,
+  audioRef,
+  isPlaying,
+  currentTimeMs,
+  durationMs,
+  playbackRate,
+  lines,
+  globalOffsetMs,
+  driftMs = 0,
+  onTogglePlay,
+  onSeekMs,
+  onChangeRate,
+  onTimeUpdate,
+  onLoadedDuration,
+  onPlayStateChange,
+}: AudioBarProps) {
+  return (
+    <div className="bg-slate-900/90 border-b border-slate-800 px-3 sm:px-5 py-2.5 sm:py-3">
+      <audio
+        ref={audioRef}
+        src={audioUrl}
+        preload="metadata"
+        onTimeUpdate={(e) =>
+          onTimeUpdate(Math.round(e.currentTarget.currentTime * 1000))
+        }
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) {
+            onLoadedDuration(Math.round(d * 1000));
+          }
+        }}
+        onPlay={() => onPlayStateChange(true)}
+        onPause={() => onPlayStateChange(false)}
+        onEnded={() => onPlayStateChange(false)}
+      />
+
+      <AudioTimelineControls
+        isPlaying={isPlaying}
+        currentTimeMs={currentTimeMs}
+        durationMs={durationMs}
+        playbackRate={playbackRate}
+        lines={lines}
+        globalOffsetMs={globalOffsetMs}
+        driftMs={driftMs}
+        onTogglePlay={onTogglePlay}
+        onSeekMs={onSeekMs}
+        onChangeRate={onChangeRate}
+      />
     </div>
   );
 }

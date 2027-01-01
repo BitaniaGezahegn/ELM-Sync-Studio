@@ -160,23 +160,118 @@ export function applyChorusSplitEdit(
   };
 }
 
+function chorusLinesMatch(a: string, b: string): boolean {
+  const na = normalizeAmharicForMatch(a);
+  const nb = normalizeAmharicForMatch(b);
+  if (na && nb && na === nb) return true;
+  return tokenSimilarity(a, b) >= 0.72;
+}
+
+/**
+ * Given a raw contiguous run of `isChorus` line texts, detects whether it
+ * contains back-to-back repeated cycles of a single chorus stanza (for example,
+ * when a mezmur opens by singing the 4-line chorus twice in a row -> 8 lines)
+ * and returns the cycle length `p` if detected, or `texts.length` otherwise.
+ */
+export function detectChorusRunCycleLength(
+  texts: string[],
+  preferredLengths: number[] = []
+): number {
+  const len = texts.length;
+  if (len < 2) return len;
+
+  const isPeriodicSplit = (p: number): boolean => {
+    if (p < 1 || p >= len || len % p !== 0) return false;
+    const cycles = len / p;
+    if (cycles < 2) return false;
+    const minLineMatches = Math.ceil(p * 0.7);
+    for (let c = 1; c < cycles; c++) {
+      const sliceStart = c * p;
+      if (!chorusLinesMatch(texts[sliceStart], texts[0])) return false;
+      let matches = 0;
+      for (let k = 0; k < p; k++) {
+        if (chorusLinesMatch(texts[sliceStart + k], texts[k])) {
+          matches += 1;
+        }
+      }
+      if (matches < minLineMatches) return false;
+    }
+    return true;
+  };
+
+  // First honor lengths of standalone (unmerged) chorus blocks elsewhere in the song
+  for (const pref of preferredLengths) {
+    if (pref >= 1 && pref < len && isPeriodicSplit(pref)) {
+      return pref;
+    }
+  }
+
+  // Otherwise check exact multi-line periods (smallest p >= 2 first)
+  for (let p = 2; p <= Math.floor(len / 2); p++) {
+    if (!preferredLengths.includes(len) && isPeriodicSplit(p)) {
+      return p;
+    }
+    // Even if another block has length `len`, split only if all blocks are doubled
+    if (preferredLengths.includes(len) && isPeriodicSplit(p) && preferredLengths.every((l) => l === len)) {
+      return p;
+    }
+  }
+
+  return len;
+}
+
 export function getContiguousChorusBlocks(
   lines: SyncedLine[]
 ): ChorusBlockRange[] {
-  const blocks: ChorusBlockRange[] = [];
+  const rawRuns: ChorusBlockRange[] = [];
   let start = -1;
   for (let i = 0; i < lines.length; i++) {
     const isCh = Boolean(lines[i].isChorus) && !lines[i].isInterludeTag;
     if (isCh && start === -1) {
       start = i;
     } else if (!isCh && start !== -1) {
-      blocks.push({ startIdx: start, endIdx: i - 1 });
+      rawRuns.push({ startIdx: start, endIdx: i - 1 });
       start = -1;
     }
   }
   if (start !== -1) {
-    blocks.push({ startIdx: start, endIdx: lines.length - 1 });
+    rawRuns.push({ startIdx: start, endIdx: lines.length - 1 });
   }
+
+  if (rawRuns.length === 0) return [];
+
+  const runLengths = rawRuns.map((r) => r.endIdx - r.startIdx + 1);
+  const minRunLen = Math.min(...runLengths);
+  const preferredLengths = [...new Set(runLengths)].sort((a, b) => a - b);
+
+  const blocks: ChorusBlockRange[] = [];
+  for (const run of rawRuns) {
+    const runTexts = lines
+      .slice(run.startIdx, run.endIdx + 1)
+      .map((l) => l.text);
+    const len = runTexts.length;
+    const cycleLen = detectChorusRunCycleLength(runTexts, preferredLengths);
+
+    if (cycleLen < len) {
+      for (let off = 0; off < len; off += cycleLen) {
+        blocks.push({
+          startIdx: run.startIdx + off,
+          endIdx: Math.min(run.endIdx, run.startIdx + off + cycleLen - 1),
+        });
+      }
+    } else if (
+      len > minRunLen &&
+      minRunLen >= 2 &&
+      chorusLinesMatch(runTexts[0], runTexts[minRunLen])
+    ) {
+      // Partial back-to-back repeat (e.g. 4 lines + 3-line repeat when standalone blocks are 4L)
+      blocks.push({ startIdx: run.startIdx, endIdx: run.startIdx + minRunLen - 1 });
+      blocks.push({ startIdx: run.startIdx + minRunLen, endIdx: run.endIdx });
+    } else {
+      blocks.push(run);
+    }
+  }
+
   return blocks;
 }
 

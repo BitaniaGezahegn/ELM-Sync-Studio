@@ -106,4 +106,40 @@ describe('Post-alignment validator and canonical spelling lock', () => {
       isChorus: true,
     });
   });
+
+  it('expands [[CHORUS_BLOCK]] to a single cycle even when opening chorus was sung twice', () => {
+    const chorusLyrics = parseRawLyrics(
+      'ፀጥታዬ ነህ ጌታ ❴አዝ❵\nበስምህ ታምኛለሁ\n\nገና ሳይፀነስ\n\nአዝ=====\n',
+      DEFAULT_CONFIG.markerRules
+    );
+
+    const out = postProcessAlignedLines(
+      [
+        { startMs: 10000, text: 'ፀጥታዬ ነህ ጌታ', confidence: 'high', isChorus: true },
+        { startMs: 13000, text: 'በስምህ ታምኛለሁ', confidence: 'high', isChorus: true },
+        { startMs: 17000, text: 'ፀጥታዬ ነህ ጌታ', confidence: 'high', isChorus: true },
+        { startMs: 20000, text: 'በስምህ ታምኛለሁ', confidence: 'high', isChorus: true },
+        { startMs: 30000, text: 'ገና ሳይፀነስ', confidence: 'high', isChorus: false },
+        { startMs: 70000, text: '[[CHORUS_BLOCK]]', confidence: 'high', isChorus: true },
+      ],
+      {
+        parsedLyrics: chorusLyrics,
+        audioDurationMs: 120000,
+        maxWordsPerLine: 6,
+      }
+    );
+
+    // 4 opening lines (2x chorus) + 1 verse + 2 lines (1x expanded chorus, NOT 4!) = 7
+    expect(out).toHaveLength(7);
+    expect(out[5]).toMatchObject({
+      startMs: 70000,
+      text: 'ፀጥታዬ ነህ ጌታ',
+      isChorus: true,
+    });
+    expect(out[6]).toMatchObject({
+      startMs: 73000,
+      text: 'በስምህ ታምኛለሁ',
+      isChorus: true,
+    });
+  });
 });
