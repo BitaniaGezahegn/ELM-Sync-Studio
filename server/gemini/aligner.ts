@@ -235,7 +235,9 @@ STRICT AUTO-TRANSCRIBE & PACING RULES:
    - Cover the ENTIRE audio recording from start to finish (do not stop early before ${durationSec}s).
    - Emit a SEPARATE timestamped line for EVERY sung phrase or repetition actually heard.
    - Clean up obvious ASR spacing splits or garbled punctuation into natural, readable Amharic/Ge'ez words.
-   - If you recognize a recurring chorus/refrain sung multiple times, set isChorus=true on those chorus lines.
+   - If you recognize a recurring chorus/refrain sung multiple times:
+     * On its FIRST full occurrence, emit every sub-line accurately with isChorus=true (this establishes the line splits and relative time-gaps).
+     * On subsequent full repeats of that exact same chorus, you may emit ONE lightweight anchor line {"startSec": <exact start of the chorus's first word>, "text": "[[CHORUS_BLOCK]]", "confidence": "high", "isChorus": true} — our system will expand all lines and relative time-gaps automatically!
 ${pacingBlock}
 3. TIMESTAMPS & CONFIDENCE:
    - startSec must match the exact moment the first word of that line begins to be sung, strictly monotonic across lines and within [0, ${durationSec}].
@@ -266,10 +268,13 @@ ${structuredLyrics}
 ${sourceSection}
 
 STRICT ALIGNMENT & PACING RULES:
-1. FULL COVERAGE & REPETITIONS:
+1. FULL COVERAGE & SMART CHORUS REPEAT ANCHORS:
    - Align the ENTIRE audio recording from start to finish (do not stop early before ${durationSec}s).
-   - Expand EVERY [CHORUS_REPEAT_MARKER] using [CHORUS_STANZA].
-   - Singers/choirs frequently sing the opening chorus TWICE, repeat the final line of each stanza TWICE, repeat an earlier verse near the end, or sing an unwritten closing chorus reprise at the end of the track. Emit a SEPARATE timestamped line for EVERY sung occurrence actually heard in the audio/ASR timeline.
+   - FIRST CHORUS OCCURRENCE: On the first time [CHORUS_STANZA] is sung, align EVERY sub-line individually with accurate startSec and isChorus=true. This sets the canonical line splits and relative time-gaps between chorus lines.
+   - SUBSEQUENT CHORUS REPEATS: Whenever the exact same [CHORUS_STANZA] is sung again later (for each [CHORUS_REPEAT_MARKER], doubled opening chorus, or closing chorus reprise), you ONLY need to find when its FIRST word begins and emit ONE anchor object:
+     {"startSec": <exact start of that repeat's first word>, "text": "[[CHORUS_BLOCK]]", "confidence": "high", "isChorus": true}
+     Our engine automatically fills in the rest of the chorus lines from that anchor using the first chorus's relative time-gaps! (Only emit full manual lines for a repeat if the singer skips or adds words compared to the first chorus.)
+   - Singers/choirs frequently repeat the final line of a stanza twice or add an unwritten closing chorus reprise — emit timestamps (or [[CHORUS_BLOCK]] anchors) for every sung occurrence heard.
 2. SPELLING LOCK & AD-LIBS:
    - Every line MUST use the EXACT canonical Amharic/Ge'ez Fidel spelling from the canonical lyrics above (never invent alternate homophone spellings like ሀ/ሐ/ኀ, ሰ/ሠ, አ/ዐ, ጸ/ፀ; use ASR strictly as phonetic timing evidence).
    - If the singer/choir sings an intro, outro, or ad-lib phrase that does not appear anywhere on the canonical lyric sheet, include it with confidence="low" and note="unsheeted vocal phrase".

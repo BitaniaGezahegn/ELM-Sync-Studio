@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyChorusAddLine,
+  applyChorusChunkTemplate,
+  applyChorusDeleteLine,
   applyChorusSplitEdit,
   applyChorusTextEdit,
+  extractChorusBlockTemplate,
+  getContiguousChorusBlocks,
   syncChorusBlockToAllRepeats,
 } from '../shared/chorusSync.js';
 import type { SyncedLine } from '../shared/types.js';
@@ -72,5 +77,69 @@ describe('Chorus edit synchronization across occurrences', () => {
     expect(res.lines[4].text).toBe('አዲስ ሁለተኛ መስመር');
     expect(res.lines[4].startMs).toBe(48000);
     expect(res.lines[2].text).toBe('ስንኝ አንድ');
+  });
+
+  it('extracts and applies a chorus chunk template (add/delete/gap timing) across all chorus blocks', () => {
+    const blocks = getContiguousChorusBlocks(sampleLines);
+    const tpl = extractChorusBlockTemplate(sampleLines, blocks[0]);
+    expect(tpl.map((t) => t.offsetMs)).toEqual([0, 3000]);
+
+    // Add a 3rd chorus line (+5500ms after chorus start) and tweak 2nd line offset to +2500ms
+    const modifiedTemplate = [
+      tpl[0],
+      { ...tpl[1], offsetMs: 2500 },
+      { id: 'new-3', text: 'አዲስ ሦስተኛ መስመር', offsetMs: 5500 },
+    ];
+
+    const res = applyChorusChunkTemplate(sampleLines, {
+      template: modifiedTemplate,
+      applyRelativeTiming: true,
+    });
+
+    expect(res.blocksUpdated).toBe(2);
+    // 3 chorus lines in block 1 + 1 verse + 3 chorus lines in block 2 = 7 lines
+    expect(res.lines).toHaveLength(7);
+    expect(res.lines[0].startMs).toBe(1000);
+    expect(res.lines[1].startMs).toBe(3500);
+    expect(res.lines[2].text).toBe('አዲስ ሦስተኛ መስመር');
+    expect(res.lines[2].startMs).toBe(6500);
+
+    // Verse untouched
+    expect(res.lines[3]).toEqual(sampleLines[2]);
+
+    // Second chorus block anchored at 45000 gets identical text + relative gaps
+    expect(res.lines[4].startMs).toBe(45000);
+    expect(res.lines[5].startMs).toBe(47500);
+    expect(res.lines[6].text).toBe('አዲስ ሦስተኛ መስመር');
+    expect(res.lines[6].startMs).toBe(50500);
+
+    // Now delete the middle line from the template and apply again
+    const reduced = applyChorusChunkTemplate(res.lines, {
+      template: [modifiedTemplate[0], modifiedTemplate[2]],
+      applyRelativeTiming: true,
+    });
+    expect(reduced.blocksUpdated).toBe(2);
+    expect(reduced.lines).toHaveLength(5);
+    expect(reduced.lines[1].startMs).toBe(6500);
+    expect(reduced.lines[4].startMs).toBe(50500);
+  });
+
+  it('adds and deletes a chorus line across all matching occurrences when syncEverywhere=true', () => {
+    const added = applyChorusAddLine(sampleLines, 1, {
+      text: 'ተጨማሪ የአዝማች መስመር',
+      gapMs: 2200,
+      syncEverywhere: true,
+      maxDurationMs: 120000,
+    });
+    expect(added.addedCount).toBe(2);
+    expect(added.lines).toHaveLength(7);
+    expect(added.lines[2].text).toBe('ተጨማሪ የአዝማች መስመር');
+    expect(added.lines[2].startMs).toBe(6200);
+    expect(added.lines[6].text).toBe('ተጨማሪ የአዝማች መስመር');
+    expect(added.lines[6].startMs).toBe(50200);
+
+    const deleted = applyChorusDeleteLine(added.lines, 2, true);
+    expect(deleted.deletedCount).toBe(2);
+    expect(deleted.lines).toHaveLength(5);
   });
 });

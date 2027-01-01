@@ -24,6 +24,8 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatAlignerModelLabel } from '../../../shared/aiModels.js';
 import {
+  applyChorusAddLine,
+  applyChorusDeleteLine,
   applyChorusSplitEdit,
   applyChorusTextEdit,
   findMatchingChorusLineIndices,
@@ -49,6 +51,7 @@ import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.js';
 import { AiModelSelect } from './AiModelSelect.js';
 import { AiNoteComposer } from './AiNoteComposer.js';
 import { AudioBar } from './AudioBar.js';
+import { ChorusBlockModal } from './ChorusBlockModal.js';
 import { ExportMenu } from './ExportMenu.js';
 import { HistoryDrawer } from './HistoryDrawer.js';
 import { LyricsEditorPanel } from './LyricsEditorPanel.js';
@@ -129,6 +132,8 @@ export function SyncStudio({
   const [aiNoteDraft, setAiNoteDraft] = useState(hymn.aiNote ?? '');
   const [useHistoryContext, setUseHistoryContext] = useState(true);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [chorusChunkOpen, setChorusChunkOpen] = useState(false);
+  const [chorusChunkInitialIdx, setChorusChunkInitialIdx] = useState(0);
   const [savingAiNote, setSavingAiNote] = useState(false);
   const [syncChorusEdits, setSyncChorusEdits] = useState(true);
   const [editSyncThisTime, setEditSyncThisTime] = useState(true);
@@ -316,31 +321,39 @@ export function SyncStudio({
   const handleDuplicateLine = (idx: number) => {
     const target = hymn.lines[idx];
     if (!target) return;
-    const clone: SyncedLine = {
-      ...target,
-      id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      startMs: Math.min(durationMs || target.startMs + 2000, target.startMs + 2000),
-      confidence: 'medium',
-      note: 'duplicated line',
-    };
-    const nextLines = [
-      ...hymn.lines.slice(0, idx + 1),
-      clone,
-      ...hymn.lines.slice(idx + 1),
-    ];
+    const { lines: nextLines, addedCount, insertedIdx } = applyChorusAddLine(
+      hymn.lines,
+      idx,
+      {
+        syncEverywhere: syncChorusEdits,
+        maxDurationMs: durationMs || undefined,
+      }
+    );
     commitLines(nextLines);
-    setSelectedIdx(idx + 1);
+    setSelectedIdx(insertedIdx);
+    if (addedCount > 1) {
+      onNotify?.(`Added line across all ${addedCount} chorus occurrences`);
+    }
   };
 
   const handleDeleteLine = (idx: number, skipConfirm: boolean) => {
     const target = hymn.lines[idx];
     if (!target) return;
-    if (!skipConfirm && !window.confirm(`Delete line "${target.text}"?`)) {
-      return;
+    const res = applyChorusDeleteLine(hymn.lines, idx, syncChorusEdits);
+    if (!skipConfirm) {
+      const msg =
+        res.deletedCount > 1
+          ? `Delete line "${target.text}" from all ${res.deletedCount} matching chorus occurrences?`
+          : `Delete line "${target.text}"?`;
+      if (!window.confirm(msg)) {
+        return;
+      }
     }
-    const nextLines = hymn.lines.filter((_, i) => i !== idx);
-    commitLines(nextLines);
-    setSelectedIdx(Math.max(0, Math.min(idx, nextLines.length - 1)));
+    commitLines(res.lines);
+    setSelectedIdx(res.nextSelectedIdx);
+    if (res.deletedCount > 1) {
+      onNotify?.(`Deleted line from all ${res.deletedCount} chorus occurrences`);
+    }
   };
 
   const startEditLine = (idx: number) => {
@@ -409,21 +422,44 @@ export function SyncStudio({
     onNotify?.(`Synced chorus block text to ${blocksUpdated} repeat(s)`);
   };
 
+  const chorusBlocks = useMemo(
+    () => getContiguousChorusBlocks(hymn.lines),
+    [hymn.lines]
+  );
+
+  const chorusBlockStartMap = useMemo(() => {
+    const m = new Map<number, { blockIdx: number; len: number }>();
+    chorusBlocks.forEach((b, blockIdx) => {
+      m.set(b.startIdx, { blockIdx, len: b.endIdx - b.startIdx + 1 });
+    });
+    return m;
+  }, [chorusBlocks]);
+
+  const selectedChorusBlockIdx = useMemo(
+    () =>
+      chorusBlocks.findIndex(
+        (b) => selectedIdx >= b.startIdx && selectedIdx <= b.endIdx
+      ),
+    [chorusBlocks, selectedIdx]
+  );
+
   const selectedChorusBlockRepeats = useMemo(() => {
-    const blocks = getContiguousChorusBlocks(hymn.lines);
-    const currentBlock = blocks.find(
-      (b) => selectedIdx >= b.startIdx && selectedIdx <= b.endIdx
-    );
-    if (!currentBlock) return 0;
+    if (selectedChorusBlockIdx < 0) return 0;
+    const currentBlock = chorusBlocks[selectedChorusBlockIdx];
     const len = currentBlock.endIdx - currentBlock.startIdx + 1;
-    return blocks.filter(
+    return chorusBlocks.filter(
       (b) => b.startIdx !== currentBlock.startIdx && b.endIdx - b.startIdx + 1 === len
     ).length;
-  }, [hymn.lines, selectedIdx]);
+  }, [chorusBlocks, selectedChorusBlockIdx]);
 
   useKeyboardShortcuts({
-    enabled: !rawModalOpen && !aiNoteModalOpen && !historyOpen,
-    isEditingText: editingLineId !== null || rawModalOpen || aiNoteModalOpen || historyOpen,
+    enabled: !rawModalOpen && !aiNoteModalOpen && !historyOpen && !chorusChunkOpen,
+    isEditingText:
+      editingLineId !== null ||
+      rawModalOpen ||
+      aiNoteModalOpen ||
+      historyOpen ||
+      chorusChunkOpen,
     onTogglePlay: togglePlay,
     onMoveSelection: (delta) => {
       if (hymn.lines.length === 0) return;
@@ -781,6 +817,23 @@ export function SyncStudio({
             <Repeat className="w-3.5 h-3.5 text-indigo-300" />
             Sync Chorus: {syncChorusEdits ? 'ON' : 'OFF'}
           </button>
+
+          {chorusBlocks.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setChorusChunkInitialIdx(
+                  selectedChorusBlockIdx >= 0 ? selectedChorusBlockIdx : 0
+                );
+                setChorusChunkOpen(true);
+              }}
+              title="Edit the chorus as a single chunk (add, delete, or adjust line time gaps across every repeat)"
+              className="shrink-0 px-2.5 py-1.5 rounded-md border border-indigo-600/80 bg-indigo-950/70 hover:bg-indigo-900/70 text-indigo-100 inline-flex items-center gap-1.5"
+            >
+              <Repeat className="w-3.5 h-3.5 text-indigo-300" />
+              Edit Chorus Chunk ({chorusBlocks.length}x)
+            </button>
+          )}
 
           {selectedChorusBlockRepeats > 0 && (
             <button
@@ -1223,6 +1276,25 @@ export function SyncStudio({
                         >
                           {line.isChorus ? 'አዝ' : '+አዝ'}
                         </button>
+                        {(() => {
+                          const blockInfo = chorusBlockStartMap.get(idx);
+                          if (!blockInfo) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setChorusChunkInitialIdx(blockInfo.blockIdx);
+                                setChorusChunkOpen(true);
+                              }}
+                              title="Edit this chorus block as a chunk (add/delete/time lines across all repeats)"
+                              className="text-[10px] px-1.5 py-0.5 rounded border border-indigo-700/70 bg-indigo-950/50 hover:bg-indigo-900/70 text-indigo-200 inline-flex items-center gap-1"
+                            >
+                              <Repeat className="w-2.5 h-2.5" />
+                              Chunk ({blockInfo.len}L)
+                            </button>
+                          );
+                        })()}
                         {line.spellingRestored && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-800 text-emerald-300 inline-flex items-center gap-0.5">
                             <Sparkles className="w-2.5 h-2.5" />
@@ -1590,6 +1662,26 @@ export function SyncStudio({
           </div>
         </div>
       )}
+
+      <ChorusBlockModal
+        open={chorusChunkOpen}
+        lines={hymn.lines}
+        initialBlockIdx={chorusChunkInitialIdx}
+        globalOffsetMs={hymn.globalOffsetMs}
+        driftMs={hymn.driftMs}
+        durationMs={timingDurationMs}
+        currentTimeMs={currentTimeMs}
+        isPlaying={isPlaying}
+        onTogglePlay={togglePlay}
+        onSeekMs={seekMs}
+        onApply={(nextLines, blocksUpdated) => {
+          commitLines(nextLines);
+          onNotify?.(
+            `Updated chorus chunk across ${blocksUpdated} occurrence(s)`
+          );
+        }}
+        onClose={() => setChorusChunkOpen(false)}
+      />
 
       <HistoryDrawer
         open={historyOpen}

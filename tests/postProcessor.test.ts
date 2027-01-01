@@ -73,4 +73,37 @@ describe('Post-alignment validator and canonical spelling lock', () => {
     expect(out[1].confidence).toBe('low');
     expect(out[1].note).toContain('unsheeted vocal phrase');
   });
+
+  it('expands [[CHORUS_BLOCK]] anchors using first chorus relative line gaps', () => {
+    const chorusLyrics = parseRawLyrics(
+      'ፀጥታዬ ነህ ጌታ ❴አዝ❵\nበስምህ ታምኛለሁ\n\nገና ሳይፀነስ\n\nአዝ=====\n',
+      DEFAULT_CONFIG.markerRules
+    );
+
+    const out = postProcessAlignedLines(
+      [
+        { startMs: 10000, text: 'ፀጥታዬ ነህ ጌታ', confidence: 'high', isChorus: true },
+        { startMs: 13200, text: 'በስምህ ታምኛለሁ', confidence: 'high', isChorus: true },
+        { startMs: 22000, text: 'ገና ሳይፀነስ', confidence: 'high', isChorus: false },
+        { startMs: 65000, text: '[[CHORUS_BLOCK]]', confidence: 'high', isChorus: true },
+      ],
+      {
+        parsedLyrics: chorusLyrics,
+        audioDurationMs: 120000,
+        maxWordsPerLine: 6,
+      }
+    );
+
+    expect(out).toHaveLength(5);
+    expect(out[3]).toMatchObject({
+      startMs: 65000,
+      text: 'ፀጥታዬ ነህ ጌታ',
+      isChorus: true,
+    });
+    expect(out[4]).toMatchObject({
+      startMs: 68200,
+      text: 'በስምህ ታምኛለሁ',
+      isChorus: true,
+    });
+  });
 });

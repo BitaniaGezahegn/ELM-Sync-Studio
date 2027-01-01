@@ -1,3 +1,4 @@
+import { isChorusBlockPlaceholder } from './chorusSync.js';
 import { normalizeAmharicForMatch, tokenSimilarity } from './homophones.js';
 import type { LineConfidence, ParsedLyrics, SyncedLine } from './types.js';
 
@@ -84,6 +85,81 @@ function appendNote(existing: string | undefined, addition: string): string {
   return `${existing}; ${addition}`;
 }
 
+function expandChorusBlockPlaceholders(
+  rawLines: RawAlignedLineInput[],
+  parsedLyrics: ParsedLyrics
+): RawAlignedLineInput[] {
+  const hasPlaceholders = rawLines.some((item) =>
+    isChorusBlockPlaceholder(item.text)
+  );
+  if (!hasPlaceholders) return rawLines;
+
+  // Extract relative timing template from the first concrete chorus block emitted
+  const template: Array<{ text: string; offsetMs: number }> = [];
+  let blockStartMs = -1;
+  let collecting = false;
+  for (const item of rawLines) {
+    const cleaned = item.text.replace(/\s+/g, ' ').trim();
+    if (!cleaned || isChorusBlockPlaceholder(cleaned)) {
+      if (collecting && template.length > 0) break;
+      continue;
+    }
+    if (item.isChorus) {
+      if (!collecting) {
+        collecting = true;
+        blockStartMs = Math.max(0, Math.round(item.startMs));
+      }
+      template.push({
+        text: cleaned,
+        offsetMs: Math.max(0, Math.round(item.startMs) - blockStartMs),
+      });
+    } else if (collecting && template.length > 0) {
+      break;
+    }
+  }
+
+  // Fallback to canonical chorus lines with default 2.8s cadence if no full block was emitted
+  const fallbackFromSheet =
+    template.length === 0 && parsedLyrics.chorusStanza?.length
+      ? parsedLyrics.chorusStanza.map((text, idx) => ({
+          text,
+          offsetMs: idx * 2800,
+        }))
+      : null;
+
+  const activeTemplate = template.length > 0 ? template : fallbackFromSheet;
+  if (!activeTemplate || activeTemplate.length === 0) {
+    return rawLines.filter((item) => !isChorusBlockPlaceholder(item.text));
+  }
+
+  const expanded: RawAlignedLineInput[] = [];
+  for (const item of rawLines) {
+    if (!isChorusBlockPlaceholder(item.text)) {
+      expanded.push(item);
+      continue;
+    }
+    const anchorMs = Math.max(0, Math.round(Number.isFinite(item.startMs) ? item.startMs : 0));
+    const baseConf: LineConfidence =
+      template.length > 0 ? (item.confidence ?? 'high') : 'low';
+    for (let k = 0; k < activeTemplate.length; k++) {
+      const tpl = activeTemplate[k];
+      expanded.push({
+        startMs: anchorMs + tpl.offsetMs,
+        text: tpl.text,
+        confidence: baseConf,
+        isChorus: true,
+        note:
+          template.length === 0
+            ? 'inferred chorus pacing'
+            : k === 0
+              ? item.note
+              : undefined,
+      });
+    }
+  }
+  return expanded;
+}
+
 export function postProcessAlignedLines(
   rawLines: RawAlignedLineInput[],
   options: PostProcessOptions
@@ -96,14 +172,15 @@ export function postProcessAlignedLines(
     interludeGapThresholdMs = 7000,
   } = options;
 
+  const expandedRawLines = expandChorusBlockPlaceholders(rawLines, parsedLyrics);
   const lookup = buildCanonicalLookup(parsedLyrics.canonicalWords);
   const maxDuration = Math.max(0, Math.round(audioDurationMs || 0));
 
   const processed: SyncedLine[] = [];
   let prevStartMs = -1;
 
-  for (let i = 0; i < rawLines.length; i++) {
-    const item = rawLines[i];
+  for (let i = 0; i < expandedRawLines.length; i++) {
+    const item = expandedRawLines[i];
     const cleanedText = item.text.replace(/\s+/g, ' ').trim();
     if (!cleanedText) continue;
 

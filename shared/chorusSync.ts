@@ -1,5 +1,31 @@
 import { normalizeAmharicForMatch, tokenSimilarity } from './homophones.js';
-import type { SyncedLine } from './types.js';
+import type { LineConfidence, SyncedLine } from './types.js';
+
+export const CHORUS_BLOCK_PLACEHOLDER = '[[CHORUS_BLOCK]]';
+
+export interface ChorusBlockRange {
+  startIdx: number;
+  endIdx: number;
+}
+
+export interface ChorusTemplateLine {
+  id: string;
+  text: string;
+  offsetMs: number;
+  confidence?: LineConfidence;
+}
+
+export function isChorusBlockPlaceholder(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return (
+    trimmed === CHORUS_BLOCK_PLACEHOLDER ||
+    trimmed === '[CHORUS_BLOCK]' ||
+    trimmed === '[[CHORUS_REPEAT]]' ||
+    trimmed === '[CHORUS_REPEAT]' ||
+    /^\[{1,2}CHORUS_(BLOCK|REPEAT)[^\]]*\]{1,2}$/i.test(trimmed)
+  );
+}
 
 export function findMatchingChorusLineIndices(
   lines: SyncedLine[],
@@ -136,8 +162,8 @@ export function applyChorusSplitEdit(
 
 export function getContiguousChorusBlocks(
   lines: SyncedLine[]
-): Array<{ startIdx: number; endIdx: number }> {
-  const blocks: Array<{ startIdx: number; endIdx: number }> = [];
+): ChorusBlockRange[] {
+  const blocks: ChorusBlockRange[] = [];
   let start = -1;
   for (let i = 0; i < lines.length; i++) {
     const isCh = Boolean(lines[i].isChorus) && !lines[i].isInterludeTag;
@@ -152,6 +178,263 @@ export function getContiguousChorusBlocks(
     blocks.push({ startIdx: start, endIdx: lines.length - 1 });
   }
   return blocks;
+}
+
+export function extractChorusBlockTemplate(
+  lines: SyncedLine[],
+  blockRange?: ChorusBlockRange
+): ChorusTemplateLine[] {
+  const block = blockRange ?? getContiguousChorusBlocks(lines)[0];
+  if (!block || block.startIdx < 0 || block.endIdx >= lines.length) {
+    return [];
+  }
+  const anchorMs = lines[block.startIdx]?.startMs ?? 0;
+  const out: ChorusTemplateLine[] = [];
+  for (let i = block.startIdx; i <= block.endIdx; i++) {
+    const line = lines[i];
+    out.push({
+      id: line.id,
+      text: line.text,
+      offsetMs: Math.max(0, Math.round(line.startMs - anchorMs)),
+      confidence: line.confidence,
+    });
+  }
+  return out;
+}
+
+function clampMs(ms: number, maxDurationMs?: number): number {
+  const nonNeg = Math.max(0, Math.round(ms));
+  if (maxDurationMs && maxDurationMs > 0) {
+    return Math.min(maxDurationMs, nonNeg);
+  }
+  return nonNeg;
+}
+
+export function applyChorusChunkTemplate(
+  lines: SyncedLine[],
+  params: {
+    template: ChorusTemplateLine[];
+    targetBlocks?: ChorusBlockRange[];
+    applyRelativeTiming?: boolean;
+    anchorOverridesMs?: Record<number, number>;
+    maxDurationMs?: number;
+  }
+): { lines: SyncedLine[]; blocksUpdated: number } {
+  const cleanedTemplate = params.template
+    .map((item) => ({
+      ...item,
+      text: item.text.replace(/\s+/g, ' ').trim(),
+      offsetMs: Math.max(0, Math.round(item.offsetMs)),
+    }))
+    .filter((item) => item.text.length > 0);
+
+  if (cleanedTemplate.length === 0) {
+    return { lines, blocksUpdated: 0 };
+  }
+
+  const allBlocks = params.targetBlocks ?? getContiguousChorusBlocks(lines);
+  if (allBlocks.length === 0) {
+    return { lines, blocksUpdated: 0 };
+  }
+
+  const applyTiming = params.applyRelativeTiming ?? true;
+  const targetsByStart = new Map<number, { blockIdx: number; block: ChorusBlockRange }>();
+  allBlocks.forEach((block, blockIdx) => {
+    targetsByStart.set(block.startIdx, { blockIdx, block });
+  });
+
+  const nextLines: SyncedLine[] = [];
+  let idx = 0;
+  let blocksUpdated = 0;
+
+  while (idx < lines.length) {
+    const hit = targetsByStart.get(idx);
+    if (!hit) {
+      nextLines.push(lines[idx]);
+      idx += 1;
+      continue;
+    }
+
+    const { blockIdx, block } = hit;
+    const oldBlock = lines.slice(block.startIdx, block.endIdx + 1);
+    const defaultAnchorMs = oldBlock[0]?.startMs ?? 0;
+    const anchorMs = clampMs(
+      params.anchorOverridesMs?.[blockIdx] ?? defaultAnchorMs,
+      params.maxDurationMs
+    );
+
+    const baseOffset = cleanedTemplate[0].offsetMs;
+    for (let k = 0; k < cleanedTemplate.length; k++) {
+      const tpl = cleanedTemplate[k];
+      const existing = oldBlock[k];
+      let startMs: number;
+      if (applyTiming) {
+        const rel = Math.max(0, tpl.offsetMs - baseOffset);
+        startMs = clampMs(anchorMs + rel, params.maxDurationMs);
+      } else if (existing) {
+        startMs =
+          k === 0 && params.anchorOverridesMs?.[blockIdx] !== undefined
+            ? anchorMs
+            : existing.startMs;
+      } else {
+        const prevTplOffset = cleanedTemplate[k - 1]?.offsetMs ?? 0;
+        const step = Math.max(500, tpl.offsetMs - prevTplOffset);
+        const prevOutMs = nextLines[nextLines.length - 1]?.startMs ?? anchorMs;
+        startMs = clampMs(prevOutMs + step, params.maxDurationMs);
+      }
+
+      nextLines.push({
+        id:
+          existing?.id ??
+          `line-${Date.now()}-${blockIdx}-${k}-${Math.random().toString(36).slice(2, 6)}`,
+        startMs,
+        text: tpl.text,
+        confidence: existing?.confidence ?? tpl.confidence ?? 'high',
+        isChorus: true,
+        note: k === 0 && existing?.note ? existing.note : undefined,
+        spellingRestored: false,
+      });
+    }
+
+    blocksUpdated += 1;
+    idx = block.endIdx + 1;
+  }
+
+  return { lines: nextLines, blocksUpdated };
+}
+
+export function applyChorusAddLine(
+  lines: SyncedLine[],
+  sourceIdx: number,
+  options: {
+    text?: string;
+    gapMs?: number;
+    syncEverywhere: boolean;
+    maxDurationMs?: number;
+  }
+): { lines: SyncedLine[]; addedCount: number; insertedIdx: number } {
+  const source = lines[sourceIdx];
+  if (!source) {
+    return { lines, addedCount: 0, insertedIdx: sourceIdx };
+  }
+
+  const nextInSong = lines[sourceIdx + 1];
+  const defaultGap =
+    nextInSong && nextInSong.startMs > source.startMs + 400
+      ? Math.min(3000, Math.round((nextInSong.startMs - source.startMs) / 2))
+      : 2000;
+  const gapMs = Math.max(200, Math.round(options.gapMs ?? defaultGap));
+  const text = (options.text ?? source.text).replace(/\s+/g, ' ').trim() || source.text;
+
+  const blocks = getContiguousChorusBlocks(lines);
+  const sourceBlock = blocks.find(
+    (b) => sourceIdx >= b.startIdx && sourceIdx <= b.endIdx
+  );
+
+  if (!options.syncEverywhere || !sourceBlock) {
+    const startMs = clampMs(source.startMs + gapMs, options.maxDurationMs);
+    const inserted: SyncedLine = {
+      id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      startMs,
+      text,
+      confidence: 'medium',
+      isChorus: source.isChorus,
+      note: 'added line',
+    };
+    const nextLines = [
+      ...lines.slice(0, sourceIdx + 1),
+      inserted,
+      ...lines.slice(sourceIdx + 1),
+    ];
+    return { lines: nextLines, addedCount: 1, insertedIdx: sourceIdx + 1 };
+  }
+
+  const blockLen = sourceBlock.endIdx - sourceBlock.startIdx + 1;
+  const posInBlock = sourceIdx - sourceBlock.startIdx;
+  const matchingBlocks = blocks.filter(
+    (b) => b.endIdx - b.startIdx + 1 === blockLen
+  );
+  const targetIndices = new Set(matchingBlocks.map((b) => b.startIdx + posInBlock));
+
+  const nextLines: SyncedLine[] = [];
+  let addedCount = 0;
+  let insertedIdx = sourceIdx + 1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    nextLines.push(line);
+    if (targetIndices.has(i)) {
+      const nextBlockLine =
+        posInBlock + 1 < blockLen ? lines[i + 1] : undefined;
+      const localGap =
+        nextBlockLine && nextBlockLine.startMs > line.startMs + 400
+          ? Math.min(gapMs, Math.round((nextBlockLine.startMs - line.startMs) / 2))
+          : gapMs;
+      const inserted: SyncedLine = {
+        id: `line-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        startMs: clampMs(line.startMs + localGap, options.maxDurationMs),
+        text,
+        confidence: 'medium',
+        isChorus: true,
+        note: 'added chorus line',
+      };
+      nextLines.push(inserted);
+      if (i === sourceIdx) {
+        insertedIdx = nextLines.length - 1;
+      }
+      addedCount += 1;
+    }
+  }
+
+  return { lines: nextLines, addedCount, insertedIdx };
+}
+
+export function applyChorusDeleteLine(
+  lines: SyncedLine[],
+  sourceIdx: number,
+  syncEverywhere: boolean
+): { lines: SyncedLine[]; deletedCount: number; nextSelectedIdx: number } {
+  const source = lines[sourceIdx];
+  if (!source) {
+    return { lines, deletedCount: 0, nextSelectedIdx: sourceIdx };
+  }
+
+  const blocks = getContiguousChorusBlocks(lines);
+  const sourceBlock = blocks.find(
+    (b) => sourceIdx >= b.startIdx && sourceIdx <= b.endIdx
+  );
+
+  if (!syncEverywhere || !sourceBlock) {
+    const nextLines = lines.filter((_, i) => i !== sourceIdx);
+    return {
+      lines: nextLines,
+      deletedCount: 1,
+      nextSelectedIdx: Math.max(0, Math.min(sourceIdx, nextLines.length - 1)),
+    };
+  }
+
+  const blockLen = sourceBlock.endIdx - sourceBlock.startIdx + 1;
+  const posInBlock = sourceIdx - sourceBlock.startIdx;
+  const matchingBlocks = blocks.filter(
+    (b) => b.endIdx - b.startIdx + 1 === blockLen
+  );
+  const deleteSet = new Set(matchingBlocks.map((b) => b.startIdx + posInBlock));
+
+  let removedBeforeSource = 0;
+  for (const idx of deleteSet) {
+    if (idx < sourceIdx) removedBeforeSource += 1;
+  }
+
+  const nextLines = lines.filter((_, i) => !deleteSet.has(i));
+  const nextSelectedIdx = Math.max(
+    0,
+    Math.min(sourceIdx - removedBeforeSource, nextLines.length - 1)
+  );
+  return {
+    lines: nextLines,
+    deletedCount: deleteSet.size,
+    nextSelectedIdx,
+  };
 }
 
 export function syncChorusBlockToAllRepeats(
